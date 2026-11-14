@@ -7,6 +7,7 @@ import Database from '../lib/wasmdb.js'; // SQLite ב-WASM (בלי native) — �
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync, copyFileSync, readdirSync, unlinkSync, existsSync } from 'node:fs';
+import { randomBytes, createHash } from 'node:crypto';
 import { hashPassword, verifyPassword, resolveSeedPassword } from '../auth/password.js';
 import { legacySeed } from './schema.js';
 
@@ -55,9 +56,14 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_users_account ON users(account_id);
 `);
 
+// מיגרציה (issue #3): sessions ישנים נשמרו כטוקן גלוי וצפוי. כל שורה שאינה sha256-hex (64 תווים)
+// נמחקת בעלייה — המשתמשים מתחברים מחדש פעם אחת. גם מנקה sessions שפג תוקפם.
+db.prepare('DELETE FROM sessions WHERE length(token) != 64 OR expires_at < ?').run(Date.now());
+
 // מזהה קצר וייחודי
 export function uid(prefix = 'id') {
-  return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  // אקראיות קריפטוגרפית (CSPRNG) — מזהים חוזרים ללקוח ואסור שיהיו ניתנים לחיזוי.
+  return `${prefix}_${Date.now().toString(36)}${randomBytes(8).toString('hex')}`;
 }
 const now = () => new Date().toISOString();
 
@@ -115,19 +121,24 @@ export function touchLogin(id) { db.prepare('UPDATE users SET last_login=? WHERE
 
 // ============================ Sessions ============================
 export function createSession(userId, ttlDays = 14) {
-  const token = uid('sess') + Math.random().toString(36).slice(2);
+  // 256 ביט אנטרופיה מ-CSPRNG. הטוקן עצמו חוזר רק ל-cookie; ב-DB (ובגיבויים) נשמר sha256 בלבד,
+  // כך שדליפת DB אינה חושפת sessions פעילים.
+  const token = randomBytes(32).toString('base64url');
   const expires = Date.now() + ttlDays * 864e5;
-  db.prepare('INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)').run(token, userId, expires);
+  db.prepare('INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)').run(hashToken(token), userId, expires);
   return token;
 }
+// עמודת sessions.token מחזיקה sha256(token) ב-hex (64 תווים) — לעולם לא את הטוקן עצמו.
+export function hashToken(token) { return createHash('sha256').update(String(token)).digest('hex'); }
 export function getSessionUser(token) {
   if (!token) return null;
-  const s = db.prepare('SELECT * FROM sessions WHERE token=?').get(token);
+  const h = hashToken(token);
+  const s = db.prepare('SELECT * FROM sessions WHERE token=?').get(h);
   if (!s) return null;
-  if (s.expires_at < Date.now()) { db.prepare('DELETE FROM sessions WHERE token=?').run(token); return null; }
+  if (s.expires_at < Date.now()) { db.prepare('DELETE FROM sessions WHERE token=?').run(h); return null; }
   return getUserById(s.user_id);
 }
-export function deleteSession(token) { if (token) db.prepare('DELETE FROM sessions WHERE token=?').run(token); }
+export function deleteSession(token) { if (token) db.prepare('DELETE FROM sessions WHERE token=?').run(hashToken(token)); }
 // --- יומן ביקורת (audit) — לעולם לא נרשמים בו סיסמאות או סודות ---
 export function audit({ actor = null, action, target = null, meta = null }) {
   db.prepare('INSERT INTO audit_log (id,at,actor_id,actor_email,action,target,meta) VALUES (?,?,?,?,?,?,?)')
@@ -136,6 +147,12 @@ export function audit({ actor = null, action, target = null, meta = null }) {
 export function listAudit(limit = 200) {
   return db.prepare('SELECT * FROM audit_log ORDER BY at DESC LIMIT ?').all(Math.max(1, Math.min(1000, Number(limit) || 200)))
     .map((r) => ({ ...r, meta: r.meta ? JSON.parse(r.meta) : null }));
+}
+
+// עזרי בדיקות בלבד (session-security.test.js) — לא בשימוש ב-routes.
+export function __sessionRowsForTest() { return db.prepare('SELECT token FROM sessions').all().map((r) => r.token); }
+export function __insertRawSessionForTest(raw, userId) {
+  db.prepare('INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)').run(raw, userId, Date.now() + 864e5);
 }
 
 export function deleteUserSessions(userId) { db.prepare('DELETE FROM sessions WHERE user_id=?').run(userId); }

@@ -10,6 +10,8 @@
 //   unknown       — לא ידוע מי ביצע (ברירת מחדל לחילוץ AI). לא נחשב עד שאדם קובע.
 // פעילות שאינה של החברה לעולם לא נכנסת לטיוטה — היא מוצגת למשתמש כ"רלוונטית אך לא נחשבת".
 
+import { randomUUID } from 'node:crypto';
+
 export const PERFORMERS = {
   company: 'החברה (המציע)',
   employee: 'עובד',
@@ -37,7 +39,7 @@ export function cleanActivity(a, id) {
 // מערך פעילויות → מנורמל, עם מזהים. store אופציונלי (uid); בלעדיו מזהה מקומי.
 export function cleanActivities(list, store) {
   if (!Array.isArray(list)) return [];
-  const mk = () => (store && store.uid ? store.uid('act') : `act_${Math.random().toString(36).slice(2, 9)}`);
+  const mk = () => (store && store.uid ? store.uid('act') : `act_${randomUUID().slice(0, 8)}`);
   return list.map((a) => cleanActivity(a, a && a.id ? a.id : mk())).filter(Boolean).slice(0, 30);
 }
 

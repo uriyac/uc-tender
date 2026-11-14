@@ -83,6 +83,9 @@ r.post('/change-password', (req, res) => {
   }
   store.updateUser(u.id, { password: String(newPassword) }); // updateUser מנקה must_reset
   if (u.is_superadmin) store.audit({ actor: u, action: 'superadmin.change_password', target: u.id });
+  // החלפת סיסמה מבטלת את כל ה-sessions של המשתמש (כולל גנובים) ומנפיקה חדש לדפדפן הנוכחי.
+  store.deleteUserSessions(u.id);
+  setSessionCookie(res, store.createSession(u.id));
   res.json({ ok: true });
 });
 
