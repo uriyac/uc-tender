@@ -1,0 +1,44 @@
+name: CI
+
+# Runs on every pull request and on every push to main.
+# Uses the offline stub engine only: no API key, no network calls, no cost.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests and accuracy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server
+    env:
+      ENGINE: stub
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit and guardrail tests
+        run: npm test
+
+      - name: Accuracy against the golden fixtures
+        run: node tools/measure.mjs
