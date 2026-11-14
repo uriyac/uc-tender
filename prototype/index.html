@@ -250,8 +250,8 @@
     const me = await window.API.authMe();
     if(!me){ go('login'); return; }
     window.currentUser = me;
+    if(me.mustReset){ go('force-reset'); return; } // קודם לכול — גם למנהל-מערכת
     if(me.isSuperadmin){ go('admin'); return; }
-    if(me.mustReset){ go('force-reset'); return; }
     try{
       const [comp, kb] = await Promise.all([ window.API.company(null), window.API.knowledge(null) ]);
       const onboarded = (comp && (comp.onboarded || comp.name)) || (kb && kb.counts && kb.counts.projects > 0);
@@ -345,7 +345,7 @@
         <h1 class="font-display t-24 font-semibold">בחר סיסמה חדשה</h1>
         <p class="mt-1.5 t-13 text-black/55 mb-6">כניסה ראשונה — יש להחליף את הסיסמה הזמנית לסיסמה קבועה שלך.</p>
         <div class="space-y-3">
-          <input id="fr-pass" type="password" dir="ltr" class="w-full h-11 px-3 border rounded-[8px] t-13" style="border-color:var(--hairline)" placeholder="סיסמה חדשה (6+ תווים)" />
+          <input id="fr-pass" type="password" dir="ltr" class="w-full h-11 px-3 border rounded-[8px] t-13" style="border-color:var(--hairline)" placeholder="סיסמה חדשה" />
           <input id="fr-pass2" type="password" dir="ltr" class="w-full h-11 px-3 border rounded-[8px] t-13" style="border-color:var(--hairline)" placeholder="אימות סיסמה" />
         </div>
         <button id="fr-submit" onclick="forceResetSubmit()" class="mt-5 w-full h-11 rounded-[8px] text-white t-13 font-semibold" style="background:var(--signal)">שמור והמשך</button>
@@ -424,7 +424,8 @@
   window.forceResetSubmit=async function(){
     const p1=document.getElementById('fr-pass').value, p2=document.getElementById('fr-pass2').value;
     const hint=document.getElementById('fr-hint'), btn=document.getElementById('fr-submit');
-    if(!p1||p1.length<6){ hint.style.color='#B45309'; hint.textContent='סיסמה חייבת לפחות 6 תווים.'; return; }
+    const min=(window.currentUser&&window.currentUser.isSuperadmin)?12:6;
+    if(!p1||p1.length<min){ hint.style.color='#B45309'; hint.textContent='סיסמה חייבת לפחות '+min+' תווים.'; return; }
     if(p1!==p2){ hint.style.color='#B45309'; hint.textContent='הסיסמאות אינן תואמות.'; return; }
     btn.disabled=true; hint.style.color=''; hint.textContent='שומר...';
     try{ await window.API.changePassword(p1); location.reload(); }

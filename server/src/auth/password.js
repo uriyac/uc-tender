@@ -17,6 +17,21 @@ export function verifyPassword(password, hash, salt) {
   return candidate.length === expected.length && timingSafeEqual(candidate, expected);
 }
 
+// אורך מינימלי לסיסמת מנהל-מערכת (superadmin) — גם בהזרעה וגם בהחלפה.
+export const MIN_ADMIN_PASSWORD = 12;
+
+// סיסמת הזרעה (superadmin / דמו): אין ערך קבוע בקוד.
+//   לא סופק ערך → סיסמה אקראית (generated:true) שמוצגת פעם אחת בלוג העלייה.
+//   סופק ערך חלש (קצר מ-minLen) → שגיאה; השרת לא עולה עם סיסמה חלשה.
+export function resolveSeedPassword(envValue, { minLen = MIN_ADMIN_PASSWORD, name = 'SUPERADMIN_PASSWORD' } = {}) {
+  const v = String(envValue ?? '').trim();
+  if (!v) return { password: genTempPassword(16), generated: true };
+  if (v.length < minLen) {
+    throw new Error(`${name} חלשה מדי: נדרשים לפחות ${minLen} תווים. השאר ריק כדי שתיווצר סיסמה אקראית.`);
+  }
+  return { password: v, generated: false };
+}
+
 // סיסמה זמנית קריאה למסירה ללקוח (בלי תווים מבלבלים 0/O/1/l/I). ~10 תווים.
 export function genTempPassword(len = 10) {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';

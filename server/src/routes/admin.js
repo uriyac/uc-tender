@@ -35,6 +35,7 @@ r.put('/accounts/:id', (req, res) => {
   if (['active', 'suspended'].includes(req.body?.status)) patch.status = req.body.status;
   if (!Object.keys(patch).length) return res.status(400).json({ error: 'אין שינוי חוקי (plan/status)' });
   const updated = store.updateAccount(a.id, patch);
+  store.audit({ actor: req.user, action: 'account.update', target: a.id, meta: patch });
   // השעיית חשבון → ביטול כל ה-sessions של משתמשיו
   if (patch.status === 'suspended') for (const u of store.listUsers(a.id)) store.deleteUserSessions(u.id);
   res.json({ account: updated });
@@ -56,6 +57,7 @@ r.post('/accounts', (req, res) => {
     role: 'owner', name: String(ownerName || '').trim(), must_reset: 1,
   });
   store.for(acct.id).updateCompany({ id: acct.id, name, reg_no: '', specialties: [] });
+  store.audit({ actor: req.user, action: 'account.create', target: acct.id, meta: { owner_email: owner.email } });
   // הסיסמה הזמנית מוחזרת פעם אחת בלבד — לא נשמרת בטקסט (רק hash דרך createUser).
   res.status(201).json({ account: acct, owner: { id: owner.id, email: owner.email }, tempPassword });
 });
@@ -72,7 +74,12 @@ r.post('/accounts/:id/reset-password', (req, res) => {
   store.updateUser(owner.id, { password: tempPassword }); // updateUser מנקה must_reset אוטומטית
   store.updateUser(owner.id, { must_reset: 1 });          // ואז מסמנים החלפה נדרשת בכניסה
   store.deleteUserSessions(owner.id);                      // מנתק sessions קיימים
+  // יומן ביקורת: מי איפס, למי, מתי. הסיסמה עצמה לעולם לא נרשמת.
+  store.audit({ actor: req.user, action: 'account.reset_password', target: a.id, meta: { owner_email: owner.email } });
   res.json({ owner: { email: owner.email }, tempPassword });
 });
+
+// GET /api/admin/audit — יומן הביקורת (החדש קודם)
+r.get('/audit', (req, res) => res.json({ entries: store.listAudit(req.query.limit) }));
 
 export default r;

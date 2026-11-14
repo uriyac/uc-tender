@@ -31,6 +31,9 @@ const truthy = (v, dflt = false) => {
 export const config = {
   engine: (process.env.ENGINE || 'stub').toLowerCase(),
   port: Number(process.env.PORT) || 3000,
+  // ממשק האזנה. ברירת מחדל: localhost בלבד (דסקטופ/פיתוח — לא חשוף לרשת המקומית).
+  // פריסה כאתר מאחורי reverse-proxy/קונטיינר: HOST=0.0.0.0 במפורש.
+  host: (process.env.HOST || '').trim() || '127.0.0.1',
   claudeModel: process.env.CLAUDE_MODEL || 'claude-opus-5-5',
   hasClaudeKey: !!(process.env.ANTHROPIC_API_KEY || '').trim(),
   seedMode: (process.env.SEED || '').toLowerCase(),

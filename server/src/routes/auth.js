@@ -2,7 +2,7 @@
 
 import { AsyncRouter } from '../lib/http.js';
 import * as store from '../data/store.js';
-import { verifyPassword } from '../auth/password.js';
+import { verifyPassword, MIN_ADMIN_PASSWORD } from '../auth/password.js';
 import { setSessionCookie, clearSessionCookie, currentUser } from '../auth/middleware.js';
 
 const r = AsyncRouter();
@@ -74,10 +74,15 @@ r.post('/change-password', (req, res) => {
   const u = currentUser(req);
   if (!u) return res.status(401).json({ error: 'נדרשת התחברות' });
   const { newPassword } = req.body || {};
-  if (!newPassword || String(newPassword).length < 6) {
-    return res.status(400).json({ error: 'סיסמה חייבת לפחות 6 תווים' });
+  const min = u.is_superadmin ? MIN_ADMIN_PASSWORD : 6; // מנהל-מערכת: סיסמה ארוכה יותר
+  if (!newPassword || String(newPassword).length < min) {
+    return res.status(400).json({ error: `סיסמה חייבת לפחות ${min} תווים` });
+  }
+  if (verifyPassword(String(newPassword), u.pass_hash, u.pass_salt)) {
+    return res.status(400).json({ error: 'הסיסמה החדשה חייבת להיות שונה מהנוכחית' });
   }
   store.updateUser(u.id, { password: String(newPassword) }); // updateUser מנקה must_reset
+  if (u.is_superadmin) store.audit({ actor: u, action: 'superadmin.change_password', target: u.id });
   res.json({ ok: true });
 });
 

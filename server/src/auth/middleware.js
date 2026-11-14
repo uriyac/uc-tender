@@ -6,6 +6,8 @@ const COOKIE = 'uct_sid';
 const RANK = { viewer: 0, member: 1, admin: 2, owner: 3 };
 const SECURE = process.env.SECURE_COOKIES === '1'; // http מקומי → ללא Secure; production → 1
 
+const MUST_RESET_MSG = 'נדרשת החלפת סיסמה לפני המשך השימוש';
+
 export function parseCookies(req) {
   const out = {};
   (req.headers.cookie || '').split(';').forEach((p) => {
@@ -34,6 +36,7 @@ export function requireAuth(req, res, next) {
   const user = currentUser(req);
   if (!user) return res.status(401).json({ error: 'נדרשת התחברות' });
   if (user.status !== 'active') return res.status(403).json({ error: 'המשתמש מושבת' });
+  if (user.must_reset) return res.status(403).json({ error: MUST_RESET_MSG, code: 'must_reset' });
   if (!user.is_superadmin) {
     const acct = store.getAccount(user.account_id);
     if (!acct || acct.status !== 'active') return res.status(403).json({ error: 'החשבון מושהה — פנה למנהל המערכת' });
@@ -60,6 +63,9 @@ export function requireRole(min) {
 export function requireSuperadmin(req, res, next) {
   const user = currentUser(req);
   if (!user || !user.is_superadmin) return res.status(403).json({ error: 'גישת מנהל מערכת בלבד' });
+  if (user.status !== 'active') return res.status(403).json({ error: 'המשתמש מושבת' });
+  // סיסמה זמנית/מוזרעת — אין גישה ללוח הספק עד שהוחלפה (נאכף בשרת, לא רק בחזית).
+  if (user.must_reset) return res.status(403).json({ error: MUST_RESET_MSG, code: 'must_reset' });
   req.user = user;
   next();
 }

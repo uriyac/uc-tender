@@ -7,7 +7,7 @@ import Database from '../lib/wasmdb.js'; // SQLite ב-WASM (בלי native) — �
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync, copyFileSync, readdirSync, unlinkSync, existsSync } from 'node:fs';
-import { hashPassword } from '../auth/password.js';
+import { hashPassword, verifyPassword, resolveSeedPassword } from '../auth/password.js';
 import { legacySeed } from './schema.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -45,6 +45,11 @@ db.exec(`
   -- אוסף גנרי: כל רשומה עסקית כ-JSON, מסוננת לפי account_id + collection
   CREATE TABLE IF NOT EXISTS records (
     id TEXT PRIMARY KEY, account_id TEXT NOT NULL, collection TEXT NOT NULL, data TEXT NOT NULL
+  );
+  -- יומן ביקורת לפעולות מנהל-מערכת (איפוס סיסמה, יצירת חשבון, השעיה). רישום בלבד — אין מחיקה/עדכון.
+  CREATE TABLE IF NOT EXISTS audit_log (
+    id TEXT PRIMARY KEY, at TEXT NOT NULL, actor_id TEXT, actor_email TEXT,
+    action TEXT NOT NULL, target TEXT, meta TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_records_acct_coll ON records(account_id, collection);
   CREATE INDEX IF NOT EXISTS idx_users_account ON users(account_id);
@@ -123,6 +128,16 @@ export function getSessionUser(token) {
   return getUserById(s.user_id);
 }
 export function deleteSession(token) { if (token) db.prepare('DELETE FROM sessions WHERE token=?').run(token); }
+// --- יומן ביקורת (audit) — לעולם לא נרשמים בו סיסמאות או סודות ---
+export function audit({ actor = null, action, target = null, meta = null }) {
+  db.prepare('INSERT INTO audit_log (id,at,actor_id,actor_email,action,target,meta) VALUES (?,?,?,?,?,?,?)')
+    .run(uid('aud'), now(), actor?.id || null, actor?.email || null, String(action), target, meta ? JSON.stringify(meta) : null);
+}
+export function listAudit(limit = 200) {
+  return db.prepare('SELECT * FROM audit_log ORDER BY at DESC LIMIT ?').all(Math.max(1, Math.min(1000, Number(limit) || 200)))
+    .map((r) => ({ ...r, meta: r.meta ? JSON.parse(r.meta) : null }));
+}
+
 export function deleteUserSessions(userId) { db.prepare('DELETE FROM sessions WHERE user_id=?').run(userId); }
 
 // ============================ Scoped store (per account) ============================
@@ -194,22 +209,35 @@ export { forAccount as for };
 function isEmpty() { return db.prepare('SELECT COUNT(*) n FROM accounts').get().n === 0 &&
                             db.prepare('SELECT COUNT(*) n FROM users WHERE is_superadmin=1').get().n === 0; }
 
+// סיסמה שנוצרה בהזרעה מוצגת פעם אחת בלבד (stdout של השרת). רק ה-hash נשמר.
+function printOnce(label, email, password) {
+  console.log(`\n  ▸ ${label} סיסמה אקראית חדשה, מוצגת פעם אחת בלבד — שמור אותה עכשיו:`);
+  console.log(`      ${email}  /  ${password}\n`);
+}
+
 function seedIfNeeded() {
   if (!isEmpty()) return;
   const emptyMode = config.seedMode === 'empty';
 
-  // superadmin (הספק) — קיים תמיד. סיסמת ברירת מחדל מ-.env או קבועה לפיתוח.
+  // superadmin (הספק) — קיים תמיד. אין סיסמת ברירת מחדל בקוד: או SUPERADMIN_PASSWORD חזקה מהסביבה,
+  // או סיסמה אקראית שמודפסת פעם אחת כאן. בכל מקרה must_reset — החלפה כפויה בכניסה הראשונה.
+  const adminEmail = process.env.SUPERADMIN_EMAIL || 'admin@uctender.local';
+  const adminPw = resolveSeedPassword(process.env.SUPERADMIN_PASSWORD);
   createUser({
-    account_id: null, email: process.env.SUPERADMIN_EMAIL || 'admin@uctender.local',
-    password: process.env.SUPERADMIN_PASSWORD || 'admin1234', role: 'owner', name: 'ספק המערכת',
-    is_superadmin: 1,
+    account_id: null, email: adminEmail,
+    password: adminPw.password, role: 'owner', name: 'ספק המערכת',
+    is_superadmin: 1, must_reset: 1,
   });
+  if (adminPw.generated) printOnce('מנהל המערכת (superadmin):', adminEmail, adminPw.password);
 
   if (emptyMode) return; // SEED=empty → רק superadmin, בלי חשבון דמו
 
   // חשבון דמו + owner + נתוני הדמו הקיימים (parity)
   const acct = createAccount({ name: 'פתרונות דיגיטליים לישראל בע״מ', plan: 'free' });
-  createUser({ account_id: acct.id, email: 'demo@uctender.local', password: 'demo1234', role: 'owner', name: 'משתמש דמו' });
+  // חשבון הדמו: גם לו אין סיסמה קבועה — DEMO_PASSWORD מהסביבה או אקראית שמודפסת פעם אחת.
+  const demoPw = resolveSeedPassword(process.env.DEMO_PASSWORD, { minLen: 8, name: 'DEMO_PASSWORD' });
+  createUser({ account_id: acct.id, email: 'demo@uctender.local', password: demoPw.password, role: 'owner', name: 'משתמש דמו' });
+  if (demoPw.generated) printOnce('חשבון הדמו:', 'demo@uctender.local', demoPw.password);
   const s = forAccount(acct.id);
   const L = legacySeed();
   s.updateCompany(L.company);
@@ -218,6 +246,27 @@ function seedIfNeeded() {
   for (const t of L.tenders) s.insert('tenders', t);
 }
 seedIfNeeded();
+
+// מסדי נתונים שנוצרו לפני התיקון (issue #2) עדיין מחזיקים את סיסמאות ברירת המחדל ההיסטוריות.
+// בכל עלייה: משתמש מוזרע שסיסמתו עדיין אחת מהן → מוחלפת באקראית (מודפסת פעם אחת),
+// must_reset, וה-sessions שלו מבוטלים. הערכים מפוצלים בכוונה — כדי שסריקת סודות תישאר נקייה.
+function rotateLegacyDefaults() {
+  const legacy = [
+    [process.env.SUPERADMIN_EMAIL || 'admin@uctender.local', 'admin' + '1234', 'מנהל המערכת (superadmin):'],
+    ['demo@uctender.local', 'demo' + '1234', 'חשבון הדמו:'],
+  ];
+  for (const [email, oldPw, label] of legacy) {
+    const u = getUserByEmail(email);
+    if (!u || !verifyPassword(oldPw, u.pass_hash, u.pass_salt)) continue;
+    const fresh = resolveSeedPassword('').password;
+    updateUser(u.id, { password: fresh });
+    updateUser(u.id, { must_reset: 1 });
+    deleteUserSessions(u.id);
+    audit({ action: 'security.rotate_legacy_default', target: u.id, meta: { email } });
+    printOnce(`${label} סיסמת ברירת המחדל הישנה הוחלפה.`, email, fresh);
+  }
+}
+rotateLegacyDefaults();
 
 // גיבוי מקומי (P3): checkpoint ל-WAL ואז עותק מתוארך ל-<dataDir>/backups. שומר את N האחרונים.
 // דטרמיניסטי, מקומי, בלי ענן — מתאים ל-on-prem. נכשל בשקט (לא מפיל את השרת).

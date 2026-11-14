@@ -63,7 +63,7 @@ app.use((err, req, res, next) => {
   res.status(status).json({ error: msg });
 });
 
-app.listen(config.port, () => {
+app.listen(config.port, config.host, () => {
   const bk = backup(); // גיבוי מקומי בעליית השרת (P3)
   const st = engineStatus();
   console.log(`\n  UC TENDER — השרת עלה`);
