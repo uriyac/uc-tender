@@ -4,6 +4,26 @@
 
 ---
 
+## [2026-11-15] — אבטחה: XSS מאוחסן בחזית (issue #4, P3 High)
+
+### רקע
+ערכים שמקורם במסמך המכרז או בפלט המודל (שם מכרז, מפרסם, דרישות, גוף טיוטה, שמות קבצים) הוזרקו ל-`innerHTML` בלי escape. בנוסף, שתי פונקציות בשם `esc`/`admEsc` **לא** ביצעו escape בפועל, ואין CSP.
+
+### נבנה
+- ✅ **`esc()` ו-`jsq()` גלובליים** בראש החזית. `esc` — escape ל-HTML. `jsq` — ערך שנכנס כארגומנט לקוד בתוך `onclick="..."` (מחרוזת JS תקינה + escape ל-attribute).
+- ✅ **סקירת כל 86 ה-sinks** (`innerHTML`/`insertAdjacentHTML`) ב-`prototype/index.html`: כל ערך שמגיע מה-API/מהמשתמש עובר עכשיו דרך `esc`; 49 אינטרפולציות בתוך handlers הוחלפו ב-`jsq`. ה-`esc`/`admEsc` המזויפים הוסרו.
+- ✅ **CSP + כותרות אבטחה** (`server/src/index.js`): `default-src 'self'`, `connect-src 'self'`, `base-uri`, `form-action`, `frame-ancestors`, `nosniff`, `X-Frame-Options`, `Referrer-Policy`. `script-src` עדיין כולל `'unsafe-inline'`/`'unsafe-eval'` (קובץ HTML יחיד + Tailwind מ-CDN) — הסרתם דורשת פיצול החזית.
+- ✅ **בדיקות:** `test/frontend-xss.test.js` (4 שומרי-רגרסיה סטטיים). **148/148 ירוק.**
+
+### אומת e2e בדפדפן (Playwright, DB זמני)
+כל מחרוזת-תצוגה ב-DB (64 מחרוזות, 28 רשומות — מכרזים, דרישות, טיוטות, פרויקטים, אישורים, תוצאות) הורעלה ב-`<img onerror>` + `<svg onload>`, ועברנו על כל המסכים והטאבים.
+**לפני התיקון: הקוד הזדוני רץ 282 פעמים. אחרי: 0**, בלי שגיאות JS, וה-payload מוצג כטקסט. טופס העריכה מציג את הערך המקורי בשלמותו.
+
+### פתוח
+CSP בלי `unsafe-inline` (דורש העברת ה-handlers ל-addEventListener וקומפילציית Tailwind מקומית).
+
+---
+
 ## [2026-11-14] — אבטחה: טוקן session אקראי ומוצפן ב-DB (issue #3, P2 High)
 
 ### נבנה

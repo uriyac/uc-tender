@@ -35,6 +35,32 @@ if (config.logRequests) {
   });
 }
 
+// --- כותרות אבטחה (issue #4) ---
+// החזית היא קובץ HTML יחיד עם סקריפטים ו-handlers inline, ו-Tailwind נטען מ-CDN — לכן script-src
+// עדיין כולל 'unsafe-inline'/'unsafe-eval' (הסרתם דורשת פיצול החזית). ה-CSP כן חוסם: טעינת סקריפט
+// ממקור זר, שליחת נתונים החוצה (connect/img/form רק ל-self), הטמעה באתר אחר, ו-<base> זדוני.
+// ההגנה העיקרית מ-XSS היא ה-escape בחזית (esc/jsq) — ה-CSP הוא שכבה שנייה.
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data: blob:",
+  "connect-src 'self'",
+  "frame-src 'self' blob:",
+  "object-src 'self'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self'",
+].join('; ');
+app.use((req, res, next) => {
+  res.setHeader('Content-Security-Policy', CSP);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  next();
+});
+
 // --- API ---
 app.get('/api/health', (req, res) => res.json({ ok: true, engine: engineStatus() }));
 app.use('/api/auth', auth);                       // ציבורי (התחברות)
