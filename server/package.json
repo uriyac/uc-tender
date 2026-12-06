@@ -27,5 +27,8 @@
   },
   "optionalDependencies": {
     "@anthropic-ai/sdk": "^0.68.0"
+  },
+  "overrides": {
+    "qs": "^6.16.2"
   }
 }

@@ -4,6 +4,16 @@
 
 ---
 
+## [2026-12-06] — אבטחה: תלויות שרת פגיעות (issue #6, P5 High)
+
+### נבנה
+- `npm audit fix` (ללא שינויים שוברים): multer 2.2.0→2.5.0 (6 פגיעויות DoS/עקיפת מגבלת גודל), proxy-addr 2.0.7→2.0.8 (critical — זיוף IP), body-parser 1.20.6→1.20.9, @xmldom/xmldom עודכן.
+- `overrides.qs: ^6.16.2` ב-`server/package.json` — express 4.22.2 נועל qs ישן (2 פגיעויות DoS); qs עלה ל-6.17.1 (minor, אותו API).
+
+### אומת
+- `npm audit --omit=dev`: **0 vulnerabilities** (היה: 1 critical, 3 high, 1 moderate).
+- 156/156 טסטים. e2e על שרת נפרד: login → החלפת סיסמה → העלאת מכרז (multer) → פענוח → שער HOLD; query מקונן (qs) מחזיר 200.
+
 ## [2026-12-06] — אבטחה: prompt injection ממסמכי מכרז (issue #5, P4 High)
 
 ### רקע
