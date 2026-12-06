@@ -24,9 +24,10 @@ const CATS = ['projects', 'certifications', 'financial', 'staff', 'clients'];
 export async function classifyDocument(rawText, meta = {}) {
   const out = await extract({
     system: 'אתה מסווג מסמכי חברה לקטגוריה אחת. החזר JSON בלבד.',
-    instruction: `סווג את המסמך (שם קובץ: "${meta.filename || ''}") לאחת מהקטגוריות: ` +
+    instruction: 'סווג את המסמך (שם הקובץ מופיע בבלוק נפרד) לאחת מהקטגוריות: ' +
       `projects (פרויקטים/ניסיון), certifications (אישורים/תקנים), financial (פיננסי), ` +
       `staff (כוח אדם), clients (לקוחות/המלצות).`,
+    blocks: [{ label: 'שם הקובץ', data: meta.filename || '' }],
     dataLabel: 'תוכן המסמך',
     data: rawText,
     effort: 'low',
@@ -47,12 +48,13 @@ export async function extractKnowledge(rawText, meta = {}) {
   const out = await extract({
     system: 'אתה מחלץ ידע ארגוני מובנה ממסמך חברה. חלץ אך ורק עובדות המופיעות בטקסט — ' +
       'אל תמציא שמות, שנים, כמויות או אישורים. אם אין עדות — החזר מערכים ריקים. החזר JSON בלבד.',
-    instruction: `חלץ מהמסמך (שם קובץ: "${meta.filename || ''}") פרויקטים ואישורים. ` +
+    instruction: 'חלץ מהמסמך (שם הקובץ מופיע בבלוק נפרד) פרויקטים ואישורים. ' +
       'לכל פרויקט: שם, שנה (אם מצוינת), וממדים ספציפיים (כמויות, תחומים, טכנולוגיות) שמופיעים בטקסט. ' +
       'וגם פעילויות שבוצעו בפועל בפרויקט (למשל "ניתוח נתוני סקר", "ניהול ספקי מדיה") — כל אחת עם ציטוט קצר מהמסמך (quote) ' +
       'ו-performed_by: company רק אם כתוב במפורש שהחברה עצמה ביצעה; subcontractor / partner / employee אם כך כתוב; ' +
       'אחרת unknown. אל תניח שהחברה ביצעה פעילות רק משום שהיא מופיעה בפרויקט. ' +
       'לכל אישור: שם ותוקף (אם מצוין). כל פרט חייב להיות מעוגן בטקסט.',
+    blocks: [{ label: 'שם הקובץ', data: meta.filename || '' }],
     dataLabel: 'תוכן המסמך',
     data: rawText,
     effort: 'medium',
@@ -259,8 +261,11 @@ export async function analyzeMatch(requirements, kb) {
     system: 'אתה מנתח התאמה בין דרישות מכרז לזיכרון הארגוני של חברה. ' +
       'שקול "גמישות מכרזית": ניסיון סמוך יכול לענות על דרישה גם בלי חפיפת מילים, כל עוד הוא באמת רלוונטי. ' +
       'אל תמציא יכולות שאין להן עדות במאגר. החזר JSON בלבד.',
-    instruction: 'מאגר הידע:\n' + kbLines(kb) + '\n\nדרישות המכרז:\n' +
-      requirements.map((r, i) => `R${i}${r.mandatory ? ' [תנאי-סף]' : ''}: ${r.text}`).join('\n') + '\n\n' +
+    blocks: [
+      { label: 'מאגר הידע', data: kbLines(kb) },
+      { label: 'דרישות המכרז', data: requirements.map((r, i) => `R${i}${r.mandatory ? ' [תנאי-סף]' : ''}: ${r.text}`).join('\n') },
+    ],
+    instruction: 'מאגר הידע ודרישות המכרז מופיעים בבלוקים למטה. ' +
       'לכל דרישה קבע: verdict = met (יש כיסוי ישיר או סמוך) / gap (חסר, ניתן להשלמה) / fail ' +
       '(אין ולא ניתן למסגר). hint קצר. ' +
       'חשוב: דרישה המסומנת [תנאי-סף] היא met רק אם במאגר יש עדות *ישירה* שעונה עליה במלואה — ' +
@@ -309,8 +314,11 @@ export async function buildMapping(requirements, kb) {
       '(2) dimensions חייבים להיות תת-קבוצה מדויקת של ממדי אותו פרויקט. ' +
       '(3) bridge מתבסס רק על אותם ממדים — אסור להמציא כמות/תקן/שנה/יכולת. ' +
       '(4) אין התאמה לגיטימית → hasSource=false. עדיף פער כן על גשר מזויף. החזר JSON בלבד.',
-    instruction: 'מאגר הידע:\n' + kbLines(kb) + '\n\nדרישות:\n' +
-      requirements.map((r, i) => `R${i}: ${r.text}`).join('\n') + '\n\n' +
+    blocks: [
+      { label: 'מאגר הידע', data: kbLines(kb) },
+      { label: 'דרישות', data: requirements.map((r, i) => `R${i}: ${r.text}`).join('\n') },
+    ],
+    instruction: 'מאגר הידע והדרישות מופיעים בבלוקים למטה. ' +
       'לכל דרישה (לפי הסדר) החזר רשומה: hasSource, project, dimensions, ' +
       'relevance (direct=התמחות ישירה / adjacent=גשר גמישות), bridge (משפט הסבר, ריק אם אין מקור).',
     effort: 'high',
@@ -373,10 +381,10 @@ export async function generateDraft(mapping) {
       system: 'אתה כותב פסקאות מענה למכרז. כל פסקה מבוססת אך ורק על העובדות הממופות שסופקו לך ' +
         '(פרויקט + ממדים + גשר). אסור להוסיף כמות/תקן/שנה/עובדה שלא מופיעה בקלט. ' +
         'המיסגור-מחדש מותר; המצאת נתון אסורה. עברית מקצועית. החזר JSON בלבד.',
-      instruction: 'כתוב פסקת מענה לכל פריט, לפי ה-i שלו:\n' +
-        sourced.map(({ m, i }) =>
+      instruction: 'כתוב פסקת מענה לכל פריט שבבלוק "פריטים", לפי ה-i שלו.',
+      blocks: [{ label: 'פריטים', data: sourced.map(({ m, i }) =>
           `i=${i} | דרישה: ${m.requirement} | פרויקט: "${m.project}" | ממדים: ${(m.dimensions || []).join(', ') || 'אין'} | גשר: ${m.bridge || '—'}`
-        ).join('\n'),
+        ).join('\n') }],
       effort: 'high',
       maxTokens: 4000,
       schema: {
