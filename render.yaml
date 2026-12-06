@@ -4,13 +4,15 @@ services:
   - type: web
     name: uc-tender
     runtime: docker
-    plan: starter            # דיסק קבוע דורש תוכנית בתשלום
+    # free = לבדיקה בלבד: אין דיסק, וכל הנתונים (חשבונות, מסמכים, מכרזים) נמחקים
+    # אחרי 15 דק' בלי תנועה / ריסטארט / עדכון. לפני שלקוח נכנס: plan: starter + הסרת ההערה מ-disk.
+    plan: free
     region: frankfurt        # הכי קרוב לישראל
     healthCheckPath: /api/health
-    disk:
-      name: uct-data
-      mountPath: /var/data
-      sizeGB: 1
+    # disk:
+    #   name: uct-data
+    #   mountPath: /var/data
+    #   sizeGB: 1
     envVars:
       - key: ENGINE
         value: claude
