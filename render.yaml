@@ -1,0 +1,22 @@
+# Render Blueprint — יוצר את השירות + דיסק קבוע ל-DB ולקבצים שהועלו.
+# ערכים עם sync:false — Render יבקש אותם ממך בזמן ההקמה (לא נשמרים בקוד).
+services:
+  - type: web
+    name: uc-tender
+    runtime: docker
+    plan: starter            # דיסק קבוע דורש תוכנית בתשלום
+    region: frankfurt        # הכי קרוב לישראל
+    healthCheckPath: /api/health
+    disk:
+      name: uct-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: ENGINE
+        value: claude
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: SUPERADMIN_EMAIL
+        sync: false
+      - key: SUPERADMIN_PASSWORD
+        sync: false

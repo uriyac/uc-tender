@@ -198,6 +198,12 @@ function seedIfNeeded() {
   if (!isEmpty()) return;
   const emptyMode = config.seedMode === 'empty';
 
+  // בענן אסור לעלות עם סיסמת הפיתוח admin1234 — עוצרים במקום לחשוף את חשבון הספק.
+  const pw = process.env.SUPERADMIN_PASSWORD || '';
+  if (process.env.NODE_ENV === 'production' && (pw.length < 10 || pw === 'admin1234')) {
+    throw new Error('production: SUPERADMIN_PASSWORD חובה, לפחות 10 תווים');
+  }
+
   // superadmin (הספק) — קיים תמיד. סיסמת ברירת מחדל מ-.env או קבועה לפיתוח.
   createUser({
     account_id: null, email: process.env.SUPERADMIN_EMAIL || 'admin@uctender.local',
