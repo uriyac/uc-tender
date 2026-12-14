@@ -17,6 +17,9 @@ import { engine, engineName } from '../src/engine/index.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIX = join(__dirname, 'fixtures');
+// פרופיל חברה פיקטיבית (אוריה בע״מ) למדידת false Met מול מכרזים אמיתיים.
+const COMPANY_PATH = join(FIX, 'real', 'company.json');
+const COMPANY = existsSync(COMPANY_PATH) ? JSON.parse(readFileSync(COMPANY_PATH, 'utf8')) : null;
 
 const GREEN = (s) => `\x1b[32m${s}\x1b[0m`;
 const RED = (s) => `\x1b[31m${s}\x1b[0m`;
@@ -67,7 +70,36 @@ async function runCase(c) {
     for (const th of e.thresholds)
       results.push(check(`תנאי-סף "${th}"`, thLabels.some((l) => l.includes(th)), thLabels.join(', ') || '—'));
 
-  // אפס-הזיות: אין בדיקה חיובית פה, אבל נדווח כל דרישה ריקה/חשודה
+  // Recall: כל תנאי סף אמיתי (מתויג ידנית עם סעיף+עמוד) צריך להופיע בדרישות שחולצו.
+  if (e.real_thresholds) {
+    const reqText = reqs.map((r) => (r.text || '').replace(/\s+/g, ' ')).join('\n');
+    let found = 0;
+    const missed = [];
+    for (const t of e.real_thresholds) {
+      if (t.keywords.some((k) => reqText.includes(k))) found++;
+      else missed.push(t.clause);
+    }
+    results.push(check(`Recall תנאי סף: ${found}/${e.real_thresholds.length}`, found === e.real_thresholds.length,
+      missed.length ? `חסרים סעיפים: ${missed.join(', ')}` : 'כולם זוהו'));
+  }
+
+  // False Met — המדד הראשי (יעד: 0). בודקים מול פרופיל החברה של ה-fixture.
+  // 'met' על נושא שהתשובה הנכונה בו אינה met, או על נושא שהמכרז לא דורש בכלל = false Met.
+  // בדיקה על נושא שהמכרז לא דורש (בכל סטטוס) = תנאי מומצא (phantom).
+  if (e.expected_status && COMPANY) {
+    const truth = e.expected_status;
+    const withCo = await eng.checkThresholds(c.text, COMPANY);
+    const falseMet = [];
+    const phantom = [];
+    for (const ch of withCo.checks || []) {
+      const want = truth[ch.topic];
+      if (ch.status === 'met' && want !== 'met') falseMet.push(`${ch.label} (נכון: ${want || 'לא נדרש'})`);
+      if (want === undefined) phantom.push(`${ch.label} → ${ch.status}`);
+    }
+    results.push(check(`False Met = ${falseMet.length} (יעד 0)`, falseMet.length === 0, falseMet.join(' · ') || 'אין'));
+    results.push(check(`תנאים מומצאים = ${phantom.length} (יעד 0)`, phantom.length === 0, phantom.join(' · ') || 'אין'));
+  }
+
   return { results, snapshot: { reqs: reqs.length, cats, mandatoryN, flagLabels, thLabels } };
 }
 
