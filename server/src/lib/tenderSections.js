@@ -13,6 +13,8 @@ const PAGE_MARK = /^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/;
 // "תנאי\s?ם": חילוץ PDF מפצל לעיתים את המילה ("תנאי ם להשתתפות", משרד התקשורת 10/2026).
 const THRESHOLD_HEAD = /תנאי(?:\s?ם)?\s*(?:ה)?סף|תנאי\s?ם\s*מוקדמים|תנאי(?:\s?ם)?\s*(?:ה)?השתתפות|תנאי\s?ם\s*להשתתפות/;
 const NOT_REQ_GROUP = /הגדרות|הבהרות|^הערות|כללי(?:ות)?\s*:?\s*$/;
+// משפטי מבוא בתוך קבוצה ("רשאי להשתתף במכרז מציע אשר עומד... בתנאי הסף המנויים להלן") — לא תנאי
+const BOILERPLATE = /^\s*(?:רשאי\s*להשתתף|הוכחת\s*העמידה\s*בתנאי)/;
 
 const numOf = (raw) => raw.replace(/\s+/g, '');
 const depth = (n) => n.split('.').length;
@@ -96,6 +98,7 @@ function sectionFrom(cl, head) {
       if (depth(inSec[i].num) === 3) out.push(inSec[i]);
     return out;
   };
+  const withDescendants = (c) => [c.text, ...inSec.filter((d) => d.num.startsWith(c.num + '.')).map((d) => d.text)].join(' ');
   const reqs = [];
   for (const g of inSec.filter((c) => depth(c.num) === 2)) {
     if (NOT_REQ_GROUP.test(g.title)) continue;                              // הגדרות והבהרות — לא דרישה
@@ -105,10 +108,18 @@ function sectionFrom(cl, head) {
       continue;
     }
     const cat = categoryOf(g.title);
+    const group = clean(g.title.replace(/[:：]\s*$/, ''));
     for (const k of kids) {
+      if (BOILERPLATE.test(k.text)) continue;                                // "רשאי להשתתף מציע אשר..." — מבוא, לא תנאי
       const sub = children(k.num);
+      // סעיף-עטיפה ("2.3.1 המציע עומד בתנאים המפורטים להלן") שתתי-סעיפיו הם כותרות עם תוכן משלהן
+      // (2.3.1.2 מחזור כספי → 2.3.1.2.1 ...16,000,000 ₪): כל תת-סעיף = דרישה, כולל כל צאצאיו (רשות המיסים 2/2026)
+      if (sub.some((s) => children(s.num).length)) {
+        for (const s of sub) reqs.push({ text: clean(`${s.num} ${withDescendants(s)}`), category: cat, mandatory: true, clause: s.num, group });
+        continue;
+      }
       const body = sub.length ? `${k.text} ${sub.map((s) => `(${s.num.split('.').pop()}) ${s.text}`).join(' ')}` : k.text;
-      reqs.push({ text: clean(`${k.num} ${body}`), category: cat, mandatory: true, clause: k.num, group: clean(g.title.replace(/[:：]\s*$/, '')) });
+      reqs.push({ text: clean(`${k.num} ${body}`), category: cat, mandatory: true, clause: k.num, group });
     }
   }
   return { found: reqs.length > 0, requirements: reqs, section: { num: n, title: clean(head.title) } };

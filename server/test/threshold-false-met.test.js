@@ -2,7 +2,7 @@
 // משרד התקשורת 10/2026 ודנה הנדסה 02/26 (tools/fixtures). הקטעים כאן מועתקים מהטקסט המחולץ.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkThresholds } from '../src/engine/stub/index.js';
+import { checkThresholds, checkRedFlags } from '../src/engine/stub/index.js';
 import { extractThresholdSection } from '../src/lib/tenderSections.js';
 
 const CO = { senior_experience_years: '12', certified_staff: '4', public_sector_experience: 'כן', avg_turnover: '18000000' };
@@ -86,4 +86,44 @@ test('טעות מספור במכרז: 2.1.3 תחת "2.2 תנאי סף מנהלי
   const r = extractThresholdSection(doc).requirements;
   assert.deepEqual(r.map((x) => x.clause), ['2.1.3', '2.1.4', '2.3.1']);
   assert.equal(r[0].group, 'תנאי סף מנהליים');
+});
+
+// ── רשות המסים 2/2026 (ייעוץ סייבר) ──
+test('קינון 5 רמות: סעיף-עטיפה מתפצל לדרישות, וכל דרישה כוללת את כל צאצאיה (כולל הסכום)', () => {
+  const doc = ['2 . תנאי ם להשתתפות במכרז', '2.1 תנאי סף להשתתפות במכרז',
+    '2.1.1 . רשאי להשתתף במכרז מציע אשר עומד בתנאי הסף המנויים להלן.', '2.1.2 . הוכחת העמידה בתנאי הסף תתבצע לפי פרק ב.',
+    '2.3 תנאי סף מקצועיים :', '2.3.1 המציע עומד בתנאים המפורטים להלן :',
+    '2.3.1.1 נסיון מקצועי', '2.3.1.1.1 המציע נתן שירותי ייעוץ ל - 4 לקוחות שונים לפחות',
+    '2.3.1.2 מחזור כספי', '2.3.1.2.1 למציע מחזור כספי שנתי שלא יפחת מ - 16,000,000 ₪ עבור כל שנה', '2.3.1.2.2 תנאי זה נדרש להתקיים במציע עצמו.',
+    '3 ניקוד'].join('\n');
+  const r = extractThresholdSection(doc).requirements;
+  assert.deepEqual(r.map((x) => x.clause), ['2.3.1.1', '2.3.1.2']);   // משפטי המבוא 2.1.1/2.1.2 אינם תנאים
+  assert.match(r[1].text, /16,000,000/);
+});
+
+test('מחזור ממוצע 18M מול "16M עבור כל שנה" — unknown, לא met', () => {
+  const c = byTopic('2.3.1.2 למציע מחזור כספי שנתי שלא יפחת מ - 16,000,000 ₪ לא כולל מע"מ, עבור כל שנה', 'turnover');
+  assert.equal(c.status, 'unknown');
+  assert.match(c.have, /בכל שנה/);
+});
+
+test('מחזור ממוצע מתחת לרף "בכל שנה" — עדיין gap (לפחות שנה אחת מתחת)', () => {
+  const c = checkThresholds('מחזור כספי שלא יפחת מ - 20,000,000 ₪ עבור כל שנה', { avg_turnover: '18000000' }).checks.find((x) => x.topic === 'turnover');
+  assert.equal(c.status, 'gap');
+});
+
+test('מחזור בלי "כל שנה" — ממוצע ממשיך להיבדק (met)', () => {
+  assert.equal(byTopic('למציע מחזור כספי ממוצע שלא יפחת מ - 16,000,000 ₪', 'turnover').status, 'met');
+});
+
+test('"4 לקוחות, מתוכם 2 גופים ציבוריים" — "כן" כללי בפרופיל לא מוכיח: unknown', () => {
+  const c = byTopic('המציע נתן שירותי ייעוץ ל - 4 לקוחות שונים לפחות, כאשר מתוכם 2 גופים ציבוריים', 'public');
+  assert.equal(c.status, 'unknown');
+});
+
+test('כנס ספקים חובה — דגל; "אינה חובה" — לא דגל', () => {
+  const has = (t) => checkRedFlags(t).flags.some((f) => f.label === 'מפגש/סיור חובה');
+  assert.ok(has('2.2.4 . נציגי המציע השתתפו בכנס ספקים שיערך במועד המפורט בסעיף 5.2.2.'));
+  assert.ok(has('5.2.1 . ההשתתפות בכנס ורישום המשתתף ברשימת הנוכחים הינה חובה ומהווה תנאי סף'));
+  assert.ok(!has('ההשתתפות בכנס הספקים אינה חובה'));
 });

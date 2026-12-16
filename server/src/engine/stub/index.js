@@ -289,7 +289,9 @@ export function checkRedFlags(rawText) {
       detail: 'קיימים סעיפי קנס / פיצוי מוסכם בחוזה.',
       action: 'כמת את החשיפה הכספית המקסימלית (קנס יומי × ימי איחור אפשריים) לפני הגשה.' });
   }
-  if (/(מפגש מציעים|סיור קבלנים|סיור מציעים)[^\n]{0,20}(חובה|הכרחי|מחייב)/.test(text)) {
+  // "כנס ספקים ... הינה חובה" (רשות המסים 2/2026) או כתנאי סף: "נציגי המציע השתתפו בכנס ספקים". "אינה חובה" — לא דגל.
+  const MEETING = /(?:מפגש\s*מציעים|סיור\s*קבלנים|סיור\s*מציעים|כנס\s*(?:ספקים|מציעים)|בכנס)[^\n]{0,60}?(?<!אינה\s*|אינו\s*|לא\s*)(?:חובה|הכרחי|מחייב)|השתתפו\s*ב(?:כנס|מפגש|סיור)/;
+  if (MEETING.test(text)) {
     flags.push({ label: 'מפגש/סיור חובה', severity: 'high',
       detail: 'השתתפות במפגש/סיור היא תנאי מוקדם להגשה.',
       action: 'רשום מיד את מועד המפגש ביומן — היעדרות פוסלת את ההצעה.' });
@@ -330,6 +332,15 @@ function contextOf(text, index) {
   const lineStart = text.lastIndexOf('\n', index) + 1;
   return text.slice(Math.max(lineStart, index - 160), index + 40);
 }
+// השורה המלאה סביב ההתאמה (בפרק תנאי הסף כל דרישה היא שורה אחת)
+function lineOf(text, index) {
+  const a = text.lastIndexOf('\n', index) + 1, b = text.indexOf('\n', index);
+  return text.slice(a, b < 0 ? text.length : b);
+}
+// דרישה כמותית ללקוחות ציבוריים ("ל-4 לקוחות... מתוכם 2 גופים ציבוריים"): "כן/לא" בפרופיל לא מוכיח אותה
+const QUANTIFIED_CLIENTS = /\d+\s*(?:לקוחות|פרויקטים|גופים|התקשרויות)|מתוכם/;
+// "עבור כל שנה" / "בכל אחת מהשנים": מחזור ממוצע בפרופיל לא מוכיח שכל שנה עברה את הרף
+const PER_YEAR = /עבור\s*כל\s*(?:אחת\s*מה)?שנ|בכל\s*(?:אחת\s*מ(?:ה)?)?שנ(?:ה|ים)/;
 const personNote = { have: 'תנאי אישי — לא נבדק מול פרופיל החברה', status: 'unknown', subject: 'person' };
 
 export function checkThresholds(rawText, company = {}) {
@@ -356,6 +367,8 @@ export function checkThresholds(rawText, company = {}) {
     const base = { label: 'ניסיון עם גופים ציבוריים', required: 'נדרש', topic: 'public', ...D };
     if (PERSON_SUBJECT.test(contextOf(pubText, pm.index))) {
       checks.push({ ...base, label: `${base.label} (נדרש מהיועץ / איש המפתח המוצע)`, ...personNote });
+    } else if (have === 'כן' && QUANTIFIED_CLIENTS.test(lineOf(pubText, pm.index))) {
+      checks.push({ ...base, required: 'מספר לקוחות ציבוריים מוגדר', have: 'כן (כללי) — יש לבדוק מול רשימת הפרויקטים', status: 'unknown' });
     } else {
       checks.push({ ...base, have: have || 'לא הוזן',
         status: have === 'כן' ? 'met' : (have === 'לא' ? 'gap' : 'unknown') });
@@ -377,9 +390,12 @@ export function checkThresholds(rawText, company = {}) {
     if (req == null) { status = 'unknown'; unknown_side = 'tender'; } // המכרז לא מגדיר סכום — לא מניחים
     else if (have == null) status = 'unknown';
     else status = have >= req ? 'met' : 'gap';
+    // ממוצע ≥ רף לא מוכיח שכל שנה ≥ רף. ממוצע < רף כן מוכיח פער (לפחות שנה אחת מתחת).
+    const perYear = status === 'met' && PER_YEAR.test(lineOf(text, text.search(/מחזור/)));
+    if (perYear) status = 'unknown';
     checks.push({ label: `מחזור כספי${req != null ? `: ${formatMoney(req)}+` : ''}`,
       required: req != null ? formatMoney(req) : 'סכום לא הוגדר במכרז',
-      have: company.avg_turnover || 'לא הוזן', status, topic: 'turnover', ...D, ...(unknown_side ? { unknown_side } : {}) });
+      have: perYear ? `${company.avg_turnover} (ממוצע) — המכרז דורש את הרף בכל שנה בנפרד` : (company.avg_turnover || 'לא הוזן'), status, topic: 'turnover', ...D, ...(unknown_side ? { unknown_side } : {}) });
   }
   const clsM = text.match(/סיווג קבלני\s*([א-ת])?-?(\d)?/);
   if (clsM) {
