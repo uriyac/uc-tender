@@ -28,7 +28,8 @@ export function clauses(raw) {
     if (m && !PAGE_MARK.test(line)) {
       const num = numOf(m[1]);
       // "3 . <משפט ארוך>" בתוך רשימה = פריט רשימה, לא כותרת פרק → המשך הסעיף הנוכחי
-      const isTopLevelNoise = depth(num) === 1 && words(m[2]) > 7 && cur;
+      // וגם "5 ." בלי אותיות = סוף משפט שנשבר ("...שבנספח\n5 .", רשות המיסים 12/2026) — לא פרק חדש
+      const isTopLevelNoise = depth(num) === 1 && cur && (words(m[2]) > 7 || !/\p{L}/u.test(m[2]));
       if (!isTopLevelNoise) {
         cur = { num, title: m[2].trim(), text: m[2].trim(), offset: pos };
         out.push(cur);
@@ -87,10 +88,18 @@ function sectionFrom(cl, head) {
     if (c.num.startsWith(n + '.')) inSec.push(c);
   }
   const children = (num) => inSec.filter((c) => c.num.startsWith(num + '.') && depth(c.num) === depth(num) + 1);
+  // סעיפי קבוצה לפי מיקום (מהכותרת עד הקבוצה הבאה), לא לפי מספר: מכרזים מכילים טעויות מספור —
+  // תחת "2.2 תנאי סף מנהליים" הופיעו 2.1.3 ו-2.1.4 (רשות המיסים 12/2026) ונבלעו ב"2.1 כללי".
+  const groupKids = (g) => {
+    const out = [];
+    for (let i = inSec.indexOf(g) + 1; i < inSec.length && depth(inSec[i].num) !== 2; i++)
+      if (depth(inSec[i].num) === 3) out.push(inSec[i]);
+    return out;
+  };
   const reqs = [];
   for (const g of inSec.filter((c) => depth(c.num) === 2)) {
     if (NOT_REQ_GROUP.test(g.title)) continue;                              // הגדרות והבהרות — לא דרישה
-    const kids = children(g.num);
+    const kids = groupKids(g);
     if (!kids.length) {                                                      // סעיף בודד (למשל "2.6 ניקוד איכות 75")
       reqs.push({ text: clean(`${g.num} ${g.text}`), category: categoryOf(g.title), mandatory: true, clause: g.num });
       continue;
