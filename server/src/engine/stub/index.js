@@ -319,6 +319,19 @@ export function checkRedFlags(rawText) {
 //     כל בדיקה: { label, required, have, status: met|gap|unknown, topic, evidence, unknown_side? }.
 //     evidence='declared' — הנתון מפרופיל החברה (הצהרה), לא ממסמך. ראה qualification/index.js.
 //     עיקרון: אין "met" בלי השוואה. סף שהמכרז לא מגדיר → unknown (צד המכרז), לא met.
+// תנאי שחל על אדם (יועץ מוצע / איש מפתח / מנהל צוות) — לא נבדק מול נתוני החברה.
+// "ליועץ המוצע 5 שנות ניסיון" ≠ 12 שנות ותק של החברה (דנה 02/26, סעיף 6.2.2).
+const PERSON_SUBJECT = /(?:ה|ל)?יועץ\s*(?:ה)?מוצע|יועץ\s*מוצע|איש(?:י)?\s*(?:ה)?מפתח|אנשי\s*(?:ה)?מפתח|מנהל\s*(?:ה)?צוות|מנהל\s*(?:ה)?פרויקט|בעל\s*(?:ה)?תפקיד|המועמד/;
+// שמות חוקים והגדרות אינם תנאי-סף: "חוק עסקאות גופים ציבוריים" מופיע כמעט בכל מכרז ממשלתי.
+const LAW_OR_DEFINITION = /חוק\s*עסקאות\s*(?:ו)?\s*גופים\s*ציבוריים|["״]\s*גוף\s*ציבורי\s*["״]\s*[-–—:][^\n]*/g;
+
+// השורה (או 160 התווים שלפני ההתאמה, אם אין שבירת שורה קרובה) — ההקשר של התנאי.
+function contextOf(text, index) {
+  const lineStart = text.lastIndexOf('\n', index) + 1;
+  return text.slice(Math.max(lineStart, index - 160), index + 40);
+}
+const personNote = { have: 'תנאי אישי — לא נבדק מול פרופיל החברה', status: 'unknown', subject: 'person' };
+
 export function checkThresholds(rawText, company = {}) {
   const text = rawText || '';
   const checks = [];
@@ -328,17 +341,32 @@ export function checkThresholds(rawText, company = {}) {
   const ym = text.match(/(\d+)\s*שנות\s*ניסיון/);
   if (ym) {
     const req = +ym[1], have = num(company.senior_experience_years);
-    checks.push({ label: `ניסיון: ${req}+ שנים`, required: `${req} שנים`, have: have != null ? `${have} שנים` : 'לא הוזן',
-      status: have == null ? 'unknown' : (have >= req ? 'met' : 'gap'), topic: 'years', ...D });
+    const base = { label: `ניסיון: ${req}+ שנים`, required: `${req} שנים`, topic: 'years', ...D };
+    if (PERSON_SUBJECT.test(contextOf(text, ym.index))) {
+      checks.push({ ...base, label: `${base.label} (נדרש מהיועץ / איש המפתח המוצע)`, ...personNote });
+    } else {
+      checks.push({ ...base, have: have != null ? `${have} שנים` : 'לא הוזן',
+        status: have == null ? 'unknown' : (have >= req ? 'met' : 'gap') });
+    }
   }
-  if (/גופים ציבוריים|מגזר ציבורי|רשויות מקומיות|משרד ממשלתי|גוף ציבורי/.test(text)) {
+  const pubText = text.replace(LAW_OR_DEFINITION, ' ');
+  const pm = pubText.match(/גופים ציבוריים|מגזר ציבורי|רשויות מקומיות|משרד ממשלתי|גוף ציבורי/);
+  if (pm) {
     const have = company.public_sector_experience;
-    checks.push({ label: 'ניסיון עם גופים ציבוריים', required: 'נדרש', have: have || 'לא הוזן',
-      status: have === 'כן' ? 'met' : (have === 'לא' ? 'gap' : 'unknown'), topic: 'public', ...D });
+    const base = { label: 'ניסיון עם גופים ציבוריים', required: 'נדרש', topic: 'public', ...D };
+    if (PERSON_SUBJECT.test(contextOf(pubText, pm.index))) {
+      checks.push({ ...base, label: `${base.label} (נדרש מהיועץ / איש המפתח המוצע)`, ...personNote });
+    } else {
+      checks.push({ ...base, have: have || 'לא הוזן',
+        status: have === 'כן' ? 'met' : (have === 'לא' ? 'gap' : 'unknown') });
+    }
   }
-  if (/עובדים מוסמכים|רו"?ח|עו"?ד/.test(text)) {
+  // רו"ח / עו"ד לבד הם כמעט תמיד מסמך הוכחה ("אישור רו"ח", "תצהיר עו"ד") — לא דרישה להעסיק.
+  // מפעילים רק על "עובדים מוסמכים" או מספר צמוד לרבים מקצועי ("3 רואי חשבון").
+  const STAFF_N = /(\d+)\s*(?:עובדים\s*מוסמכים|רואי\s*חשבון|עורכי\s*דין)/;
+  if (/עובדים\s*מוסמכים/.test(text) || STAFF_N.test(text)) {
     // מספר נדרש אם מצוין ("5 עובדים מוסמכים"); אחרת — לפחות אחד.
-    const rm = text.match(/(\d+)\s*(?:עובדים מוסמכים|רו"?ח|עו"?ד)/);
+    const rm = text.match(STAFF_N);
     const req = rm ? +rm[1] : 1, have = num(company.certified_staff);
     checks.push({ label: `עובדים מוסמכים (רו״ח/עו״ד)${rm ? `: ${req}+` : ''}`, required: `${req}`, have: have != null ? `${have}` : 'לא הוזן',
       status: have == null ? 'unknown' : (have >= req ? 'met' : 'gap'), topic: 'staff', ...D });

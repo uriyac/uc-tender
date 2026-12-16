@@ -10,8 +10,9 @@ export const normalizeText = (s) => String(s || '').replace(/\t/g, ' ').replace(
 
 const CLAUSE = /^\s*(\d{1,2}(?:\s*\.\s*\d{1,2}){0,4})\s*\.?\s+(\S.*)$/;
 const PAGE_MARK = /^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/;
-const THRESHOLD_HEAD = /תנאי(?:ם)?\s*(?:ה)?סף|תנאים\s*מוקדמים|תנאי(?:ם)?\s*(?:ה)?השתתפות|תנאים\s*להשתתפות/;
-const NOT_REQ_GROUP = /הגדרות|הבהרות|כללי(?:ות)?\s*:?\s*$/;
+// "תנאי\s?ם": חילוץ PDF מפצל לעיתים את המילה ("תנאי ם להשתתפות", משרד התקשורת 10/2026).
+const THRESHOLD_HEAD = /תנאי(?:\s?ם)?\s*(?:ה)?סף|תנאי\s?ם\s*מוקדמים|תנאי(?:\s?ם)?\s*(?:ה)?השתתפות|תנאי\s?ם\s*להשתתפות/;
+const NOT_REQ_GROUP = /הגדרות|הבהרות|^הערות|כללי(?:ות)?\s*:?\s*$/;
 
 const numOf = (raw) => raw.replace(/\s+/g, '');
 const depth = (n) => n.split('.').length;
@@ -64,10 +65,19 @@ export function thresholdScope(raw) {
 }
 
 // מאתר את פרק תנאי הסף ומחזיר דרישות: סעיף-עלה או סעיף עם תתי-סעיפים = דרישה אחת.
+// הכותרת הראשונה שמתאימה היא לעיתים שורה בתוכן העניינים, בלי סעיפי-בת (דנה 02/26) —
+// לכן עוברים על כל הכותרות המתאימות ולוקחים את הראשונה שמניבה דרישות.
 export function extractThresholdSection(raw) {
   const cl = clauses(raw);
-  const head = cl.find((c) => depth(c.num) === 1 && words(c.title) <= 6 && THRESHOLD_HEAD.test(c.title));
-  if (!head) return { found: false, requirements: [] };
+  const heads = cl.filter((c) => depth(c.num) === 1 && words(c.title) <= 6 && THRESHOLD_HEAD.test(c.title));
+  for (const head of heads) {
+    const s = sectionFrom(cl, head);
+    if (s.found) return s;
+  }
+  return { found: false, requirements: [] };
+}
+
+function sectionFrom(cl, head) {
   const n = head.num;
   const start = cl.indexOf(head);
   const inSec = [];

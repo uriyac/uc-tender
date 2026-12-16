@@ -14,6 +14,7 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { engine, engineName } from '../src/engine/index.js';
+import { thresholdScope } from '../src/lib/tenderSections.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIX = join(__dirname, 'fixtures');
@@ -88,7 +89,8 @@ async function runCase(c) {
   // בדיקה על נושא שהמכרז לא דורש (בכל סטטוס) = תנאי מומצא (phantom).
   if (e.expected_status && COMPANY) {
     const truth = e.expected_status;
-    const withCo = await eng.checkThresholds(c.text, COMPANY);
+    // כמו ב-production (routes/tenders.js): בדיקת-סף רק על פרק תנאי הסף, אם זוהה.
+    const withCo = await eng.checkThresholds(thresholdScope(c.text), COMPANY);
     const falseMet = [];
     const phantom = [];
     for (const ch of withCo.checks || []) {
