@@ -397,12 +397,15 @@ export function checkThresholds(rawText, company = {}) {
       required: req != null ? formatMoney(req) : 'סכום לא הוגדר במכרז',
       have: perYear ? `${company.avg_turnover} (ממוצע) — המכרז דורש את הרף בכל שנה בנפרד` : (company.avg_turnover || 'לא הוזן'), status, topic: 'turnover', ...D, ...(unknown_side ? { unknown_side } : {}) });
   }
-  const clsM = text.match(/סיווג קבלני\s*([א-ת])?-?(\d)?/);
+  // "סיווג קבלני ג-5" או "בסיווג 200 ג 1 לפחות" (נהריה 7/25 — בלי המילה "קבלני")
+  const clsM = text.match(/סיווג\s*קבלני(?:\s*(?:\d{3}\s*)?[א-ה]\s*[-–]?\s*\d)?|סיווג\s*\d{3}\s*[א-ה]\s*[-–]?\s*\d/);
   if (clsM) {
-    const req = clsM[0].trim();
+    const req = clsM[0].replace(/\s+/g, ' ').trim();
     const have = company.classification;
-    checks.push({ label: `סיווג קבלני: ${req.replace(/^סיווג קבלני\s*/, '') || 'נדרש'}`,
-      required: req, have: have || 'לא הוזן', status: compareClassification(req, have), topic: 'classification', ...D });
+    const status = compareClassification(req, have);
+    const fieldMissing = status === 'unknown' && have && /\d{3}/.test(req) && !/\d{3}/.test(have);
+    checks.push({ label: `סיווג קבלני: ${req.replace(/^סיווג\s*(?:קבלני\s*)?/, '') || 'נדרש'}`,
+      required: req, have: fieldMissing ? `${have} (הענף לא מצוין בפרופיל)` : (have || 'לא הוזן'), status, topic: 'classification', ...D });
   }
   return { checks };
 }

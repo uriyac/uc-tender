@@ -8,11 +8,13 @@
 // טקסט PDF מגיע עם טאבים בין רצפי-טקסט ("חבר\tת") — מאחדים לרווח.
 export const normalizeText = (s) => String(s || '').replace(/\t/g, ' ').replace(/[  ]{2,}/g, ' ');
 
-const CLAUSE = /^\s*(\d{1,2}(?:\s*\.\s*\d{1,2}){0,4})\s*\.?\s+(\S.*)$/;
+const CLAUSE = /^\s*\.?\s*(\d{1,2}(?:\s*\.\s*\d{1,2}){0,4})\s*\.?\s+(\S.*)$/;
 const PAGE_MARK = /^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/;
 // "תנאי\s?ם": חילוץ PDF מפצל לעיתים את המילה ("תנאי ם להשתתפות", משרד התקשורת 10/2026).
 const THRESHOLD_HEAD = /תנאי(?:\s?ם)?\s*(?:ה)?סף|תנאי\s?ם\s*מוקדמים|תנאי(?:\s?ם)?\s*(?:ה)?השתתפות|תנאי\s?ם\s*להשתתפות/;
 const NOT_REQ_GROUP = /הגדרות|הבהרות|^הערות|כללי(?:ות)?\s*:?\s*$/;
+// כותרת ארוכה שמסתיימת בשם הפרק: ". 6 . כמו-כן, יש לצרף להצעה את האישורים הבאים: - תנאי סף אצל המציע" (נהריה 7/25)
+const THRESHOLD_TAIL = new RegExp(`[-–:]\\s*(?:${THRESHOLD_HEAD.source})[^-–:]*$`);
 // משפטי מבוא בתוך קבוצה ("רשאי להשתתף במכרז מציע אשר עומד... בתנאי הסף המנויים להלן") — לא תנאי
 const BOILERPLATE = /^\s*(?:רשאי\s*להשתתף|הוכחת\s*העמידה\s*בתנאי)/;
 
@@ -31,7 +33,7 @@ export function clauses(raw) {
       const num = numOf(m[1]);
       // "3 . <משפט ארוך>" בתוך רשימה = פריט רשימה, לא כותרת פרק → המשך הסעיף הנוכחי
       // וגם "5 ." בלי אותיות = סוף משפט שנשבר ("...שבנספח\n5 .", רשות המיסים 12/2026) — לא פרק חדש
-      const isTopLevelNoise = depth(num) === 1 && cur && (words(m[2]) > 7 || !/\p{L}/u.test(m[2]));
+      const isTopLevelNoise = depth(num) === 1 && cur && !THRESHOLD_TAIL.test(m[2]) && (words(m[2]) > 7 || !/\p{L}/u.test(m[2]));
       if (!isTopLevelNoise) {
         cur = { num, title: m[2].trim(), text: m[2].trim(), offset: pos };
         out.push(cur);
@@ -72,7 +74,7 @@ export function thresholdScope(raw) {
 // לכן עוברים על כל הכותרות המתאימות ולוקחים את הראשונה שמניבה דרישות.
 export function extractThresholdSection(raw) {
   const cl = clauses(raw);
-  const heads = cl.filter((c) => depth(c.num) === 1 && words(c.title) <= 6 && THRESHOLD_HEAD.test(c.title));
+  const heads = cl.filter((c) => depth(c.num) === 1 && ((words(c.title) <= 6 && THRESHOLD_HEAD.test(c.title)) || THRESHOLD_TAIL.test(c.title)));
   for (const head of heads) {
     const s = sectionFrom(cl, head);
     if (s.found) return s;

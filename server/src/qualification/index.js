@@ -62,18 +62,23 @@ export function requiredTurnover(text) {
 }
 
 // דרגת סיווג קבלני: אות = ענף, מספר = היקף (1–5). נדרש: אותו ענף ודרגה ≥ הנדרש.
+// סיווג קבלני (פנקס הקבלנים): "[ענף] אות-ספרה", למשל "200 ג-1".
+// ענף = קוד 3 ספרות (100 בניה, 200 כבישים ופיתוח...). האות+הספרה = סולם כספי אחד:
+// א1 < א2 < ב1 < ב2 < ג1 < ... < ג5. (עד 12/2026 הקוד פירש את האות כ"ענף" — ג-1 מול דרישת ב-2 יצא "פער" בטעות.)
+const CLS = /(?:(\d{3})\s*)?([א-ה])\s*[-–]?\s*(\d)(?!\d)/;
+function parseCls(s) {
+  const m = String(s || '').match(CLS);
+  return m ? { field: m[1] || null, rank: 'אבגדה'.indexOf(m[2]) * 10 + +m[3] } : null;
+}
 export function compareClassification(required, have) {
   if (!have) return 'unknown';
-  const rm = String(required || '').match(/([א-ת])?\s*-?\s*(\d)/);
-  const reqLetter = rm && rm[1] ? rm[1] : null;
-  const reqNum = rm && rm[2] ? +rm[2] : null;
-  if (reqNum == null) return 'met'; // הדרישה בלי דרגה — די בקיום סיווג
-  const hm = String(have).match(/([א-ת])?\s*-?\s*(\d)/);
-  const haveLetter = hm && hm[1] ? hm[1] : null;
-  const haveNum = hm && hm[2] ? +hm[2] : null;
-  if (haveNum == null) return 'unknown';
-  if (reqLetter && haveLetter && reqLetter !== haveLetter) return 'gap';
-  return haveNum >= reqNum ? 'met' : 'gap';
+  const r = parseCls(required);
+  if (!r) return 'met'; // הדרישה בלי דרגה — די בקיום סיווג
+  const h = parseCls(have);
+  if (!h) return 'unknown';
+  if (r.field && !h.field) return 'unknown'; // המכרז דורש ענף מסוים והפרופיל לא מציין ענף
+  if (r.field && h.field !== r.field) return 'gap';
+  return h.rank >= r.rank ? 'met' : 'gap';
 }
 
 // תאריך מ: "2027" (=סוף השנה) · "15/09/2026" · "15.9.26" · ISO. אחרת null.
