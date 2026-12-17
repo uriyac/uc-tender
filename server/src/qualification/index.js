@@ -11,6 +11,8 @@
 
 export const STATUSES = ['met_verified', 'met_claimed', 'not_met', 'unknown_company', 'unknown_tender', 'needs_clarification'];
 
+import { stripLaws, PUBLIC, CLASSIFICATION, STAFF, YEARS, TURNOVER } from '../lib/thresholdPatterns.js';
+
 // ---------- עוזרי השוואה דטרמיניסטיים (משותפים ל-stub ול-claude) ----------
 
 // "₪8M" · "12 מיליון ₪" · "5,000,000 ש"ח" · "500 אלף" · "8000000" → מספר בשקלים. אחרת null.
@@ -97,14 +99,16 @@ export function parseDate(s) {
 
 // ---------- נושאי תנאי-סף: קישור דרישה ↔ בדיקת-סף, כדי לא לספור פעמיים ----------
 const TOPICS = [
-  ['turnover', /מחזור/],
-  ['classification', /סיווג קבלני/],
-  ['years', /שנות\s*ניסיון/],
-  ['public', /גופים ציבוריים|מגזר ציבורי|רשויות מקומיות|משרד ממשלתי|גוף ציבורי/],
-  ['staff', /עובדים מוסמכים|רו"?ח|עו"?ד/],
+  ['turnover', TURNOVER],
+  ['classification', CLASSIFICATION],
+  ['years', YEARS],
+  ['public', PUBLIC],
+  ['staff', STAFF],
 ];
+// אותם דפוסים כמו בבדיקת-הסף (lib/thresholdPatterns.js), אחרי הסרת שמות חוקים —
+// אחרת בדיקת "גופים ציבוריים" מקבלת כמקור את סעיף "חוק עסקאות גופים ציבוריים".
 export function topicOf(text) {
-  const t = String(text || '');
+  const t = stripLaws(text);
   for (const [k, re] of TOPICS) if (re.test(t)) return k;
   return null;
 }

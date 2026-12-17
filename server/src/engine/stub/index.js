@@ -3,6 +3,7 @@
 // ה-Guardrail (אפס-הזיות) נאכף כאן במבנה, כדי ש-Claude יירש אותו בשלב 5.
 
 import { parseMoney, formatMoney, requiredTurnover, compareClassification } from '../../qualification/index.js';
+import { stripLaws, PUBLIC, CLASSIFICATION, STAFF, STAFF_N } from '../../lib/thresholdPatterns.js';
 import { normalizeText, extractThresholdSection } from '../../lib/tenderSections.js';
 
 // --- חפיפת מילות-מפתח עם נרמול עברי (בלי מפתח, דטרמיניסטי) ---
@@ -278,11 +279,26 @@ export function parseTender(rawText) {
 export function checkRedFlags(rawText) {
   const text = rawText || '';
   const flags = [];
-  if (/הנחה/.test(text) && /תיפסל|תיפסלנה|פסיל|תידחה/.test(text)) {
-    const m = text.match(/(\d+)\s*%/);
+  // סף הנחה = הנחה + אחוז + פסילה *באותו משפט* ("הצעה הכוללת הנחה מעל 15% תיפסל").
+  // עד 17/12/2026 הדגל קפץ כש"הנחה" ו"פסילה" הופיעו איפשהו במסמך (3 מתוך 5 מכרזים אמיתיים — שגוי),
+  // והאחוז בפירוט נלקח מהאחוז הראשון במסמך כולו.
+  const flat = text.replace(/\s+/g, ' ');
+  const DQ = '(?:תיפסל|תיפסלנה|ייפסל|פסול|לפסילת|תידחה|תידחנה)';
+  const disc = flat.match(new RegExp(`הנחה[^.]{0,120}?(?:(\\d+(?:\\.\\d+)?)\\s*%|%\\s*(\\d+(?:\\.\\d+)?))[^.]{0,120}?${DQ}|${DQ}[^.]{0,120}?הנחה[^.]{0,120}?(?:(\\d+(?:\\.\\d+)?)\\s*%|%\\s*(\\d+(?:\\.\\d+)?))`));
+  if (disc) {
+    const pct = disc[1] || disc[2] || disc[3] || disc[4];
     flags.push({ label: 'סף הנחה לפסילה', severity: 'high',
-      detail: m ? `הצעה עם הנחה מעל ${m[1]}% עלולה להיפסל.` : 'הנחה מעל שיעור מסוים תיפסל.',
+      detail: `הצעה עם הנחה מעל ${pct}% עלולה להיפסל.`,
       action: 'חשב את מחיר ההצעה מול המחירון — אל תעבור את סף ההנחה שמוביל לפסילה.' });
+  } else {
+    // תקרה בלי תוצאה מפורשת: "אחוז ההנחה... לא יעלה על 25%" (רשות המסים 2/2026; ב-PDF: "לא יעל ה על % 25")
+    const cap = flat.match(/הנחה[^.]{0,120}?לא\s*[יית]על\s*ה\s*על\s*(?:(\d+(?:\.\d+)?)\s*%|%\s*(\d+(?:\.\d+)?))/);
+    if (cap) {
+      const pct = cap[1] || cap[2];
+      flags.push({ label: 'תקרת הנחה', severity: 'high',
+        detail: `המכרז קובע שאחוז ההנחה לא יעלה על ${pct}%. התוצאה של חריגה לא מפורטת בסעיף.`,
+        action: `אל תציע הנחה מעל ${pct}%. אם יש ספק מה קורה בחריגה — שאלת הבהרה לעורך המכרז.` });
+    }
   }
   if (/פיצוי(ים)?\s*מוסכם|פיצויים מוסכמים|סעיף קנס|קנסות|קנס יומי/.test(text)) {
     flags.push({ label: 'סעיפי קנס / פיצוי מוסכם', severity: 'medium',
@@ -324,8 +340,6 @@ export function checkRedFlags(rawText) {
 // תנאי שחל על אדם (יועץ מוצע / איש מפתח / מנהל צוות) — לא נבדק מול נתוני החברה.
 // "ליועץ המוצע 5 שנות ניסיון" ≠ 12 שנות ותק של החברה (דנה 02/26, סעיף 6.2.2).
 const PERSON_SUBJECT = /(?:ה|ל)?יועץ\s*(?:ה)?מוצע|יועץ\s*מוצע|איש(?:י)?\s*(?:ה)?מפתח|אנשי\s*(?:ה)?מפתח|מנהל\s*(?:ה)?צוות|מנהל\s*(?:ה)?פרויקט|בעל\s*(?:ה)?תפקיד|המועמד/;
-// שמות חוקים והגדרות אינם תנאי-סף: "חוק עסקאות גופים ציבוריים" מופיע כמעט בכל מכרז ממשלתי.
-const LAW_OR_DEFINITION = /חוק\s*עסקאות\s*(?:ו)?\s*גופים\s*ציבוריים|["״]\s*גוף\s*ציבורי\s*["״]\s*[-–—:][^\n]*/g;
 
 // השורה (או 160 התווים שלפני ההתאמה, אם אין שבירת שורה קרובה) — ההקשר של התנאי.
 function contextOf(text, index) {
@@ -360,8 +374,8 @@ export function checkThresholds(rawText, company = {}) {
         status: have == null ? 'unknown' : (have >= req ? 'met' : 'gap') });
     }
   }
-  const pubText = text.replace(LAW_OR_DEFINITION, ' ');
-  const pm = pubText.match(/גופים ציבוריים|מגזר ציבורי|רשויות מקומיות|משרד ממשלתי|גוף ציבורי/);
+  const pubText = stripLaws(text);
+  const pm = pubText.match(PUBLIC);
   if (pm) {
     const have = company.public_sector_experience;
     const base = { label: 'ניסיון עם גופים ציבוריים', required: 'נדרש', topic: 'public', ...D };
@@ -376,8 +390,7 @@ export function checkThresholds(rawText, company = {}) {
   }
   // רו"ח / עו"ד לבד הם כמעט תמיד מסמך הוכחה ("אישור רו"ח", "תצהיר עו"ד") — לא דרישה להעסיק.
   // מפעילים רק על "עובדים מוסמכים" או מספר צמוד לרבים מקצועי ("3 רואי חשבון").
-  const STAFF_N = /(\d+)\s*(?:עובדים\s*מוסמכים|רואי\s*חשבון|עורכי\s*דין)/;
-  if (/עובדים\s*מוסמכים/.test(text) || STAFF_N.test(text)) {
+  if (STAFF.test(text)) {
     // מספר נדרש אם מצוין ("5 עובדים מוסמכים"); אחרת — לפחות אחד.
     const rm = text.match(STAFF_N);
     const req = rm ? +rm[1] : 1, have = num(company.certified_staff);
@@ -398,7 +411,7 @@ export function checkThresholds(rawText, company = {}) {
       have: perYear ? `${company.avg_turnover} (ממוצע) — המכרז דורש את הרף בכל שנה בנפרד` : (company.avg_turnover || 'לא הוזן'), status, topic: 'turnover', ...D, ...(unknown_side ? { unknown_side } : {}) });
   }
   // "סיווג קבלני ג-5" או "בסיווג 200 ג 1 לפחות" (נהריה 7/25 — בלי המילה "קבלני")
-  const clsM = text.match(/סיווג\s*קבלני(?:\s*(?:\d{3}\s*)?[א-ה]\s*[-–]?\s*\d)?|סיווג\s*\d{3}\s*[א-ה]\s*[-–]?\s*\d/);
+  const clsM = text.match(CLASSIFICATION);
   if (clsM) {
     const req = clsM[0].replace(/\s+/g, ' ').trim();
     const have = company.classification;
