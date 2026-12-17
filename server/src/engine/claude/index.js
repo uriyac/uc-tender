@@ -111,6 +111,7 @@ export async function parseTender(rawText) {
     dataLabel: 'מסמך המכרז',
     data: rawText,
     effort: 'medium',
+    maxTokens: 32000, // מכרז אמיתי = עשרות דרישות + חשיבה; 8K נקטע
     schema: {
       type: 'object', additionalProperties: false,
       properties: {
