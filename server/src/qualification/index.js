@@ -11,6 +11,8 @@
 
 export const STATUSES = ['met_verified', 'met_claimed', 'not_met', 'unknown_company', 'unknown_tender', 'needs_clarification'];
 
+import { stripLaws, PUBLIC, CLASSIFICATION, STAFF, YEARS, TURNOVER } from '../lib/thresholdPatterns.js';
+
 // ---------- עוזרי השוואה דטרמיניסטיים (משותפים ל-stub ול-claude) ----------
 
 // "₪8M" · "12 מיליון ₪" · "5,000,000 ש"ח" · "500 אלף" · "8000000" → מספר בשקלים. אחרת null.
@@ -62,18 +64,23 @@ export function requiredTurnover(text) {
 }
 
 // דרגת סיווג קבלני: אות = ענף, מספר = היקף (1–5). נדרש: אותו ענף ודרגה ≥ הנדרש.
+// סיווג קבלני (פנקס הקבלנים): "[ענף] אות-ספרה", למשל "200 ג-1".
+// ענף = קוד 3 ספרות (100 בניה, 200 כבישים ופיתוח...). האות+הספרה = סולם כספי אחד:
+// א1 < א2 < ב1 < ב2 < ג1 < ... < ג5. (עד 12/2026 הקוד פירש את האות כ"ענף" — ג-1 מול דרישת ב-2 יצא "פער" בטעות.)
+const CLS = /(?:(\d{3})\s*)?([א-ה])\s*[-–]?\s*(\d)(?!\d)/;
+function parseCls(s) {
+  const m = String(s || '').match(CLS);
+  return m ? { field: m[1] || null, rank: 'אבגדה'.indexOf(m[2]) * 10 + +m[3] } : null;
+}
 export function compareClassification(required, have) {
   if (!have) return 'unknown';
-  const rm = String(required || '').match(/([א-ת])?\s*-?\s*(\d)/);
-  const reqLetter = rm && rm[1] ? rm[1] : null;
-  const reqNum = rm && rm[2] ? +rm[2] : null;
-  if (reqNum == null) return 'met'; // הדרישה בלי דרגה — די בקיום סיווג
-  const hm = String(have).match(/([א-ת])?\s*-?\s*(\d)/);
-  const haveLetter = hm && hm[1] ? hm[1] : null;
-  const haveNum = hm && hm[2] ? +hm[2] : null;
-  if (haveNum == null) return 'unknown';
-  if (reqLetter && haveLetter && reqLetter !== haveLetter) return 'gap';
-  return haveNum >= reqNum ? 'met' : 'gap';
+  const r = parseCls(required);
+  if (!r) return 'met'; // הדרישה בלי דרגה — די בקיום סיווג
+  const h = parseCls(have);
+  if (!h) return 'unknown';
+  if (r.field && !h.field) return 'unknown'; // המכרז דורש ענף מסוים והפרופיל לא מציין ענף
+  if (r.field && h.field !== r.field) return 'gap';
+  return h.rank >= r.rank ? 'met' : 'gap';
 }
 
 // תאריך מ: "2027" (=סוף השנה) · "15/09/2026" · "15.9.26" · ISO. אחרת null.
@@ -92,14 +99,16 @@ export function parseDate(s) {
 
 // ---------- נושאי תנאי-סף: קישור דרישה ↔ בדיקת-סף, כדי לא לספור פעמיים ----------
 const TOPICS = [
-  ['turnover', /מחזור/],
-  ['classification', /סיווג קבלני/],
-  ['years', /שנות\s*ניסיון/],
-  ['public', /גופים ציבוריים|מגזר ציבורי|רשויות מקומיות|משרד ממשלתי|גוף ציבורי/],
-  ['staff', /עובדים מוסמכים|רו"?ח|עו"?ד/],
+  ['turnover', TURNOVER],
+  ['classification', CLASSIFICATION],
+  ['years', YEARS],
+  ['public', PUBLIC],
+  ['staff', STAFF],
 ];
+// אותם דפוסים כמו בבדיקת-הסף (lib/thresholdPatterns.js), אחרי הסרת שמות חוקים —
+// אחרת בדיקת "גופים ציבוריים" מקבלת כמקור את סעיף "חוק עסקאות גופים ציבוריים".
 export function topicOf(text) {
-  const t = String(text || '');
+  const t = stripLaws(text);
   for (const [k, re] of TOPICS) if (re.test(t)) return k;
   return null;
 }

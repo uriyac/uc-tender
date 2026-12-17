@@ -77,6 +77,16 @@ export function locate(reqText, ctx) {
     if (h) return { match: 'exact', page: pageAt(ctx.ends, h.offset), quote: clip(h.text), start: h.offset, end: h.end };
   }
 
+  // 1ג) כותרת סעיף קצרה ("2.3.1.1 נסיון מקצועי") ואחריה תת-סעיף: 10 המילים הראשונות חוצות את
+  //     גבול תת-הסעיף ואינן רצף במסמך (רשות המסים 2/2026, 12/2026). מקצרים את הפתיחה — אבל רק
+  //     כשהיא *פותחת* שורה במסמך וכוללת לפחות 2 מילים (לא רק מספר סעיף), כדי לא לתפוס התאמה מקרית.
+  for (let n = 8; n >= 4; n--) {
+    const hd = target.split(' ').slice(0, n).join(' ');
+    if (hd === target || hd.split(' ').filter((w) => /\p{L}/u.test(w)).length < 2) continue;
+    const h = ctx.windows.find((w) => !w.joined && w.norm.startsWith(hd + ' ')) || ctx.windows.find((w) => !w.joined && w.norm === hd);
+    if (h) return { match: 'exact', page: pageAt(ctx.ends, h.offset), quote: clip(h.text), start: h.offset, end: h.end };
+  }
+
   // 2) רוב המילים בשורה אחת
   const req = [...new Set(words(reqText))];
   if (req.length >= 2) {

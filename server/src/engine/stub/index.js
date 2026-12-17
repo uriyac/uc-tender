@@ -3,6 +3,7 @@
 // ה-Guardrail (אפס-הזיות) נאכף כאן במבנה, כדי ש-Claude יירש אותו בשלב 5.
 
 import { parseMoney, formatMoney, requiredTurnover, compareClassification } from '../../qualification/index.js';
+import { stripLaws, PUBLIC, CLASSIFICATION, STAFF, STAFF_N } from '../../lib/thresholdPatterns.js';
 import { normalizeText, extractThresholdSection } from '../../lib/tenderSections.js';
 
 // --- חפיפת מילות-מפתח עם נרמול עברי (בלי מפתח, דטרמיניסטי) ---
@@ -196,6 +197,13 @@ function rowToRequirement(cols) {
   return textCol ? enrichReq(textCol) : null;
 }
 
+// סכום שה-PDF הפך את סדר הרצפים שלו: "20,000" → ",000 0 2" / "50,000" → ",000 50".
+// הסדר האמיתי = הרצפים בסדר הפוך. (אומת מול "במילים: עשרים אלף" במכרז דנה 02/26.)
+export function fixRtlAmount(s) {
+  return String(s || '').replace(/,(\d{3})((?:\s+\d+)+)(?=\s*(?:₪|ש"?ח|שקל|מיליון|אלף))/g,
+    (_, tail, rest) => rest.trim().split(/\s+/).reverse().join('') + ',' + tail);
+}
+
 export function parseTender(rawText) {
   const text = normalizeText(rawText || ''); // PDF: טאבים בין רצפי-טקסט → רווח
   const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
@@ -206,20 +214,49 @@ export function parseTender(rawText) {
     : (text.match(/#?\d+\/20\d{2}/) || ['#000/2026'])[0].replace(/^#?/, '#');
 
   // שורת-הכותרת של המכרז: "מכרז ל<נושא> עבור <גוף>" — מקור עדיף לשם ולגוף המפרסם
-  const titleLine = lines.slice(0, 40).map(stripMd).find((l) => /^מכרז\s+(?:פומבי\s+)?ל\s*\S/.test(l) || /^מכרז\s+(?:פומבי\s+)?(?:מס['׳]?\s*\S+\s+)?ל(?:מתן|ביצוע|אספקת|הקמת|רכישת)/.test(l));
+  const titleIdx = lines.slice(0, 40).findIndex((l0) => { const l = stripMd(l0); return /^מכרז\s+(?:פומבי\s+)?ל\s*\S/.test(l) || /^מכרז\s+(?:פומבי\s+)?(?:מס['׳]?\s*\S+\s+)?ל(?:מתן|ביצוע|אספקת|הקמת|רכישת)/.test(l); });
+  // כותרת שנשברה לכמה שורות ("מכרז פומבי מס' 02/26 למתן" / "שירותי ייעוץ..." / "חברת דנה הנדסה בע"מ") —
+  // מצרפים שורות המשך עד שורת מפרסם/תאריך/עמוד. עד 17/12/2026 השם יצא "מתן".
+  let titleLine = titleIdx >= 0 ? stripMd(lines[titleIdx]) : null;
+  if (titleLine) {
+    for (let i = titleIdx + 1; i < Math.min(lines.length, titleIdx + 4); i++) {
+      const l = stripMd(lines[i]);
+      if (/עבור\s|בע"?מ\s*$/.test(titleLine) || /^--|^\d|בע"?מ|^חברת|^עיריית|^מועצה|^משרד|^רשות|(?:ינואר|פברואר|מרץ|אפריל|מאי|יוני|יולי|אוגוסט|ספטמבר|אוקטובר|נובמבר|דצמבר)\s+\d{4}|^\(|^מסמך|^תוכן/.test(l)) break;
+      titleLine += ' ' + l;
+    }
+  }
+  const flatHead = text.slice(0, 6000).replace(/\s+/g, ' ');
+  // מכרז ממשלתי (מינהל הרכש): "תחת הכותרת – מכרז 10/2026 – ל אספקת שירותי ... עבור משרד התקשורת"
+  const govM = flatHead.match(/תחת הכותרת\s*[-–]\s*מכרז\s*\d+\/\d+\s*[-–]\s*(?:ל\s*)?(.{5,140}?)\s*(?=--|\d+\s*\.\s*הקדמה|הקדמה|$)/);
+  const govTitle = govM ? govM[1].trim() : null;
+  // מכרז עירוני: "עיריית נהרייה מכריזה בזאת על קבלת הצעות ל..." ובשורה הבאה הנושא
+  const muniIdx = lines.slice(0, 15).findIndex((l) => /(?:עיריית|עירית|מועצה\s+(?:אזורית|מקומית))\s+\S+.{0,10}מכריז/.test(l));
+  // "עיריית כפר סבא — אספקה, התקנה ותחזוקה של..." — מפרסם ונושא באותה שורה
+  const muniDash = lines.slice(0, 5).map(stripMd).map((l) => l.match(/^((?:עיריית|עירית|מועצה\s+(?:אזורית|מקומית))\s+[^—–]{2,25}?)\s+[—–]\s+(.{5,})$/)).find(Boolean);
+  const muniIssuer = muniDash ? muniDash[1] : muniIdx >= 0 ? (lines[muniIdx].match(/((?:עיריית|עירית|מועצה\s+(?:אזורית|מקומית))\s+[^\s,]+)/) || [])[1] : null;
+  const muniTitle = muniDash ? muniDash[2] : muniIdx >= 0 && lines[muniIdx + 1] && !/^הוראות|^\d/.test(lines[muniIdx + 1]) ? stripMd(lines[muniIdx + 1]) : null;
+  // "משרד התקשורת ("המזמין" או "המשרד"), מפרסם בזאת" / "רשות המסים בישראל ("המזמינה"), מפרסמת בזאת"
+  const publishM = flatHead.match(/(?:^|[.\d]\s)((?:[^.()"]|(?<=\p{L})"(?=\p{L})){3,45}?)\s*["״(]+\s*(?:ה)?מ\s?ז\s?מ\s?י\s?נ?\s?ה?\s*["״]?[^)]{0,30}\)\s*["״]?\s*,?\s*מפרס\s*מ?ת?/u); // "המזמי נה" — ה-PDF מפצל מילים
+
   // גוף מפרסם: "עבור חברת X" / "X בע"מ מזמינה" קודמים ל"משרד/רשות" שעלולים להופיע רק ברקע
   // (מכרז של נתיבי איילון מזכיר את משרד התחבורה — המפרסם הוא החברה, לא המשרד).
-  let issuer = (titleLine && (titleLine.match(/(?:עבור|מטעם)\s+([^,(]{2,40}?)\s*$/) || [])[1])
+  let issuer = muniIssuer
+    || (publishM && publishM[1].replace(/^.*(?:הקדמה|עמודים)\s+/, '').replace(/^\s*\d+(?:\.\d+)*\s*\.?\s*/, '').trim())
+    || (govTitle && (govTitle.match(/עבור\s+(.{2,40})$/) || [])[1])
+    || (titleLine && (titleLine.match(/(?:עבור|מטעם)\s+([^,(]{2,40}?)\s*$/) || [])[1])
     || (text.match(/(?:^|\n)\s*(?:חברת\s+)?([^\n"(]{2,30}?\s+בע"?מ)\s*(?:\(להלן[^)]*\)\s*)?מזמינה/) || [])[1]
+    || (lines.slice(0, 8).map(stripMd).find((l) => /^(?:חברת\s+)?[^\s].{1,30}\s+בע"?מ$/.test(l)))
     || (text.match(/(משרד|עיריית|עירית|רשות|המוסד|פיקוד|מועצה)[^\n.,|]{0,25}/) || [])[0];
-  issuer = issuer ? stripMd(issuer).replace(/^חברת\s+/, '').trim() : 'גורם מפרסם';
+  issuer = issuer ? stripMd(issuer).replace(/^חברת\s+/, '').replace(/\s+/g, ' ').trim() : 'גורם מפרסם';
 
-  // שם: שורת-הכותרת ("מכרז ל...") אם יש; אחרת השורה המשמעותית הראשונה (בלי "מסמך א'" וכו')
-  const nameLine = titleLine || lines.map(stripMd).find((l) => l.length >= 6 && !l.startsWith('|') && !/^מסמך\s+\S{1,3}$/.test(l)) || 'מכרז חדש';
+  // שם: כותרת מינהל הרכש → כותרת עירונית → שורת-הכותרת ("מכרז ל...") → השורה המשמעותית הראשונה
+  const nameLine = (govTitle && govTitle.replace(/\s*עבור\s+.{2,40}$/, ''))
+    || muniTitle || titleLine
+    || lines.map(stripMd).find((l) => l.length >= 6 && !l.startsWith('|') && !/^מסמך\s+\S{1,3}$/.test(l) && !/^\d+$/.test(l) && !/^מדינת ישראל/.test(l)) || 'מכרז חדש';
   const name = nameLine
     .replace(/^מכרז\s*(פומבי\s*)?(מס['׳]?\s*)?/, '')
     .replace(/#?\d+\/\d{2,4}\s*(ל|—|-)?\s*/, '')
-    .replace(/^ל\s*(?=\S)/, '').trim() || nameLine;
+    .replace(/^ל\s*(?=\S)/, '').replace(/\s+/g, ' ').trim() || nameLine;
 
   // מכרז מובנה עם פרק "תנאי הסף" ממוספר → קוראים את הפרק לפי סעיפים (דרישה = סעיף שלם).
   // זה מחליף את איסוף השורות לפי מילות-רמז, שתפס רקע/הוראות הגשה/שברי משפטים ופספס את התנאים.
@@ -246,11 +283,18 @@ export function parseTender(rawText) {
 
   // סיכום מובנה (B11): שדות שמכרז ציבורי כמעט תמיד כולל
   const money = /([\d,]+)\s*(מיליון|אלף)?\s*(₪|ש"?ח|שקל)/;
-  const guar = text.match(new RegExp('ערבות[^\\n]{0,45}?' + money.source));
+  // ערבות ההצעה (מכרז/בנקאית/הצעה) קודמת לערבות ביצוע. הסכום יכול להיות בשורה הבאה
+  // ("...לטובת העירייה בסכום של\n40,000.00 ₪", נהריה) ובסדר הפוך מה-PDF (",000 0 2 ₪" = 20,000, דנה).
+  const flatAll = text.replace(/\s+/g, ' ');
+  const AMT = '((?:,\\d{3}(?:\\s+\\d+)+|\\d[\\d,]*(?:\\.\\d+)?)\\s*(?:מיליון|אלף)?\\s*(?:₪|ש"?ח|שקל))';
+  const guarM = flatAll.match(new RegExp('ערבות\\s*(מכרז|בנקאית|הצעה|הגשה|השתתפות|להבטחת)(?![^.]{0,25}ביצוע)[^.]{0,160}?' + AMT))
+    || flatAll.match(new RegExp('ערבות()(?![^.]{0,25}ביצוע)[^.]{0,60}?' + AMT));
+  // תצוגה: סוג + סכום ("ערבות בנקאית 40,000 ₪"), לא כל המשפט שביניהם
+  const guar = guarM ? [`ערבות${guarM[1] ? ' ' + guarM[1] : ''} ${fixRtlAmount(guarM[2]).replace(/\.00(?=\s)/, '')}`] : null;
   // מחזור נדרש — רק מתוך תנאי הסף אם זוהה פרק (אחרת "מחזור 100 מיליון" מהגדרה בעמ' 55 נקרא כתנאי)
   const thresholdText = section.found ? section.requirements.map((r) => r.text).join('\n') : text;
   const turn = thresholdText.match(new RegExp('מחזור[^\\n]{0,45}?' + money.source));
-  const classM = text.match(/סיווג קבלני\s*[א-ת]?-?\d?/);
+  const classM = text.match(CLASSIFICATION);
   const durM = text.match(/(\d+)\s*(חודשים|חודש|שנים|שנה)/);
   // מועד אחרון לשאלות הבהרה — קודם, ומוסר מהטקסט כדי ש"מועד אחרון להגשת שאלות" לא ייקרא כמועד ההגשה
   const DATE = '(\\d{1,2}[./]\\d{1,2}[./]\\d{2,4})';
@@ -278,18 +322,35 @@ export function parseTender(rawText) {
 export function checkRedFlags(rawText) {
   const text = rawText || '';
   const flags = [];
-  if (/הנחה/.test(text) && /תיפסל|תיפסלנה|פסיל|תידחה/.test(text)) {
-    const m = text.match(/(\d+)\s*%/);
+  // סף הנחה = הנחה + אחוז + פסילה *באותו משפט* ("הצעה הכוללת הנחה מעל 15% תיפסל").
+  // עד 17/12/2026 הדגל קפץ כש"הנחה" ו"פסילה" הופיעו איפשהו במסמך (3 מתוך 5 מכרזים אמיתיים — שגוי),
+  // והאחוז בפירוט נלקח מהאחוז הראשון במסמך כולו.
+  const flat = text.replace(/\s+/g, ' ');
+  const DQ = '(?:תיפסל|תיפסלנה|ייפסל|פסול|לפסילת|תידחה|תידחנה)';
+  const disc = flat.match(new RegExp(`הנחה[^.]{0,120}?(?:(\\d+(?:\\.\\d+)?)\\s*%|%\\s*(\\d+(?:\\.\\d+)?))[^.]{0,120}?${DQ}|${DQ}[^.]{0,120}?הנחה[^.]{0,120}?(?:(\\d+(?:\\.\\d+)?)\\s*%|%\\s*(\\d+(?:\\.\\d+)?))`));
+  if (disc) {
+    const pct = disc[1] || disc[2] || disc[3] || disc[4];
     flags.push({ label: 'סף הנחה לפסילה', severity: 'high',
-      detail: m ? `הצעה עם הנחה מעל ${m[1]}% עלולה להיפסל.` : 'הנחה מעל שיעור מסוים תיפסל.',
+      detail: `הצעה עם הנחה מעל ${pct}% עלולה להיפסל.`,
       action: 'חשב את מחיר ההצעה מול המחירון — אל תעבור את סף ההנחה שמוביל לפסילה.' });
+  } else {
+    // תקרה בלי תוצאה מפורשת: "אחוז ההנחה... לא יעלה על 25%" (רשות המסים 2/2026; ב-PDF: "לא יעל ה על % 25")
+    const cap = flat.match(/הנחה[^.]{0,120}?לא\s*[יית]על\s*ה\s*על\s*(?:(\d+(?:\.\d+)?)\s*%|%\s*(\d+(?:\.\d+)?))/);
+    if (cap) {
+      const pct = cap[1] || cap[2];
+      flags.push({ label: 'תקרת הנחה', severity: 'high',
+        detail: `המכרז קובע שאחוז ההנחה לא יעלה על ${pct}%. התוצאה של חריגה לא מפורטת בסעיף.`,
+        action: `אל תציע הנחה מעל ${pct}%. אם יש ספק מה קורה בחריגה — שאלת הבהרה לעורך המכרז.` });
+    }
   }
   if (/פיצוי(ים)?\s*מוסכם|פיצויים מוסכמים|סעיף קנס|קנסות|קנס יומי/.test(text)) {
     flags.push({ label: 'סעיפי קנס / פיצוי מוסכם', severity: 'medium',
       detail: 'קיימים סעיפי קנס / פיצוי מוסכם בחוזה.',
       action: 'כמת את החשיפה הכספית המקסימלית (קנס יומי × ימי איחור אפשריים) לפני הגשה.' });
   }
-  if (/(מפגש מציעים|סיור קבלנים|סיור מציעים)[^\n]{0,20}(חובה|הכרחי|מחייב)/.test(text)) {
+  // "כנס ספקים ... הינה חובה" (רשות המסים 2/2026) או כתנאי סף: "נציגי המציע השתתפו בכנס ספקים". "אינה חובה" — לא דגל.
+  const MEETING = /(?:מפגש\s*מציעים|סיור\s*קבלנים|סיור\s*מציעים|כנס\s*(?:ספקים|מציעים)|בכנס)[^\n]{0,60}?(?<!אינה\s*|אינו\s*|לא\s*)(?:חובה|הכרחי|מחייב)|השתתפו\s*ב(?:כנס|מפגש|סיור)/;
+  if (MEETING.test(text)) {
     flags.push({ label: 'מפגש/סיור חובה', severity: 'high',
       detail: 'השתתפות במפגש/סיור היא תנאי מוקדם להגשה.',
       action: 'רשום מיד את מועד המפגש ביומן — היעדרות פוסלת את ההצעה.' });
@@ -319,6 +380,26 @@ export function checkRedFlags(rawText) {
 //     כל בדיקה: { label, required, have, status: met|gap|unknown, topic, evidence, unknown_side? }.
 //     evidence='declared' — הנתון מפרופיל החברה (הצהרה), לא ממסמך. ראה qualification/index.js.
 //     עיקרון: אין "met" בלי השוואה. סף שהמכרז לא מגדיר → unknown (צד המכרז), לא met.
+// תנאי שחל על אדם (יועץ מוצע / איש מפתח / מנהל צוות) — לא נבדק מול נתוני החברה.
+// "ליועץ המוצע 5 שנות ניסיון" ≠ 12 שנות ותק של החברה (דנה 02/26, סעיף 6.2.2).
+const PERSON_SUBJECT = /(?:ה|ל)?יועץ\s*(?:ה)?מוצע|יועץ\s*מוצע|איש(?:י)?\s*(?:ה)?מפתח|אנשי\s*(?:ה)?מפתח|מנהל\s*(?:ה)?צוות|מנהל\s*(?:ה)?פרויקט|בעל\s*(?:ה)?תפקיד|המועמד/;
+
+// השורה (או 160 התווים שלפני ההתאמה, אם אין שבירת שורה קרובה) — ההקשר של התנאי.
+function contextOf(text, index) {
+  const lineStart = text.lastIndexOf('\n', index) + 1;
+  return text.slice(Math.max(lineStart, index - 160), index + 40);
+}
+// השורה המלאה סביב ההתאמה (בפרק תנאי הסף כל דרישה היא שורה אחת)
+function lineOf(text, index) {
+  const a = text.lastIndexOf('\n', index) + 1, b = text.indexOf('\n', index);
+  return text.slice(a, b < 0 ? text.length : b);
+}
+// דרישה כמותית ללקוחות ציבוריים ("ל-4 לקוחות... מתוכם 2 גופים ציבוריים"): "כן/לא" בפרופיל לא מוכיח אותה
+const QUANTIFIED_CLIENTS = /\d+\s*(?:לקוחות|פרויקטים|גופים|התקשרויות)|מתוכם/;
+// "עבור כל שנה" / "בכל אחת מהשנים": מחזור ממוצע בפרופיל לא מוכיח שכל שנה עברה את הרף
+const PER_YEAR = /עבור\s*כל\s*(?:אחת\s*מה)?שנ|בכל\s*(?:אחת\s*מ(?:ה)?)?שנ(?:ה|ים)/;
+const personNote = { have: 'תנאי אישי — לא נבדק מול פרופיל החברה', status: 'unknown', subject: 'person' };
+
 export function checkThresholds(rawText, company = {}) {
   const text = rawText || '';
   const checks = [];
@@ -328,17 +409,33 @@ export function checkThresholds(rawText, company = {}) {
   const ym = text.match(/(\d+)\s*שנות\s*ניסיון/);
   if (ym) {
     const req = +ym[1], have = num(company.senior_experience_years);
-    checks.push({ label: `ניסיון: ${req}+ שנים`, required: `${req} שנים`, have: have != null ? `${have} שנים` : 'לא הוזן',
-      status: have == null ? 'unknown' : (have >= req ? 'met' : 'gap'), topic: 'years', ...D });
+    const base = { label: `ניסיון: ${req}+ שנים`, required: `${req} שנים`, topic: 'years', ...D };
+    if (PERSON_SUBJECT.test(contextOf(text, ym.index))) {
+      checks.push({ ...base, label: `${base.label} (נדרש מהיועץ / איש המפתח המוצע)`, ...personNote });
+    } else {
+      checks.push({ ...base, have: have != null ? `${have} שנים` : 'לא הוזן',
+        status: have == null ? 'unknown' : (have >= req ? 'met' : 'gap') });
+    }
   }
-  if (/גופים ציבוריים|מגזר ציבורי|רשויות מקומיות|משרד ממשלתי|גוף ציבורי/.test(text)) {
+  const pubText = stripLaws(text);
+  const pm = pubText.match(PUBLIC);
+  if (pm) {
     const have = company.public_sector_experience;
-    checks.push({ label: 'ניסיון עם גופים ציבוריים', required: 'נדרש', have: have || 'לא הוזן',
-      status: have === 'כן' ? 'met' : (have === 'לא' ? 'gap' : 'unknown'), topic: 'public', ...D });
+    const base = { label: 'ניסיון עם גופים ציבוריים', required: 'נדרש', topic: 'public', ...D };
+    if (PERSON_SUBJECT.test(contextOf(pubText, pm.index))) {
+      checks.push({ ...base, label: `${base.label} (נדרש מהיועץ / איש המפתח המוצע)`, ...personNote });
+    } else if (have === 'כן' && QUANTIFIED_CLIENTS.test(lineOf(pubText, pm.index))) {
+      checks.push({ ...base, required: 'מספר לקוחות ציבוריים מוגדר', have: 'כן (כללי) — יש לבדוק מול רשימת הפרויקטים', status: 'unknown' });
+    } else {
+      checks.push({ ...base, have: have || 'לא הוזן',
+        status: have === 'כן' ? 'met' : (have === 'לא' ? 'gap' : 'unknown') });
+    }
   }
-  if (/עובדים מוסמכים|רו"?ח|עו"?ד/.test(text)) {
+  // רו"ח / עו"ד לבד הם כמעט תמיד מסמך הוכחה ("אישור רו"ח", "תצהיר עו"ד") — לא דרישה להעסיק.
+  // מפעילים רק על "עובדים מוסמכים" או מספר צמוד לרבים מקצועי ("3 רואי חשבון").
+  if (STAFF.test(text)) {
     // מספר נדרש אם מצוין ("5 עובדים מוסמכים"); אחרת — לפחות אחד.
-    const rm = text.match(/(\d+)\s*(?:עובדים מוסמכים|רו"?ח|עו"?ד)/);
+    const rm = text.match(STAFF_N);
     const req = rm ? +rm[1] : 1, have = num(company.certified_staff);
     checks.push({ label: `עובדים מוסמכים (רו״ח/עו״ד)${rm ? `: ${req}+` : ''}`, required: `${req}`, have: have != null ? `${have}` : 'לא הוזן',
       status: have == null ? 'unknown' : (have >= req ? 'met' : 'gap'), topic: 'staff', ...D });
@@ -349,16 +446,22 @@ export function checkThresholds(rawText, company = {}) {
     if (req == null) { status = 'unknown'; unknown_side = 'tender'; } // המכרז לא מגדיר סכום — לא מניחים
     else if (have == null) status = 'unknown';
     else status = have >= req ? 'met' : 'gap';
+    // ממוצע ≥ רף לא מוכיח שכל שנה ≥ רף. ממוצע < רף כן מוכיח פער (לפחות שנה אחת מתחת).
+    const perYear = status === 'met' && PER_YEAR.test(lineOf(text, text.search(/מחזור/)));
+    if (perYear) status = 'unknown';
     checks.push({ label: `מחזור כספי${req != null ? `: ${formatMoney(req)}+` : ''}`,
       required: req != null ? formatMoney(req) : 'סכום לא הוגדר במכרז',
-      have: company.avg_turnover || 'לא הוזן', status, topic: 'turnover', ...D, ...(unknown_side ? { unknown_side } : {}) });
+      have: perYear ? `${company.avg_turnover} (ממוצע) — המכרז דורש את הרף בכל שנה בנפרד` : (company.avg_turnover || 'לא הוזן'), status, topic: 'turnover', ...D, ...(unknown_side ? { unknown_side } : {}) });
   }
-  const clsM = text.match(/סיווג קבלני\s*([א-ת])?-?(\d)?/);
+  // "סיווג קבלני ג-5" או "בסיווג 200 ג 1 לפחות" (נהריה 7/25 — בלי המילה "קבלני")
+  const clsM = text.match(CLASSIFICATION);
   if (clsM) {
-    const req = clsM[0].trim();
+    const req = clsM[0].replace(/\s+/g, ' ').trim();
     const have = company.classification;
-    checks.push({ label: `סיווג קבלני: ${req.replace(/^סיווג קבלני\s*/, '') || 'נדרש'}`,
-      required: req, have: have || 'לא הוזן', status: compareClassification(req, have), topic: 'classification', ...D });
+    const status = compareClassification(req, have);
+    const fieldMissing = status === 'unknown' && have && /\d{3}/.test(req) && !/\d{3}/.test(have);
+    checks.push({ label: `סיווג קבלני: ${req.replace(/^סיווג\s*(?:קבלני\s*)?/, '') || 'נדרש'}`,
+      required: req, have: fieldMissing ? `${have} (הענף לא מצוין בפרופיל)` : (have || 'לא הוזן'), status, topic: 'classification', ...D });
   }
   return { checks };
 }

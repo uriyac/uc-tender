@@ -35,3 +35,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# מכרזים אמיתיים: ה-PDF לא נשמר בגיט (רק הטקסט + התשובות הצפויות)
+server/tools/fixtures/real/*.pdf
