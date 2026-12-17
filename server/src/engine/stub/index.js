@@ -197,6 +197,13 @@ function rowToRequirement(cols) {
   return textCol ? enrichReq(textCol) : null;
 }
 
+// סכום שה-PDF הפך את סדר הרצפים שלו: "20,000" → ",000 0 2" / "50,000" → ",000 50".
+// הסדר האמיתי = הרצפים בסדר הפוך. (אומת מול "במילים: עשרים אלף" במכרז דנה 02/26.)
+export function fixRtlAmount(s) {
+  return String(s || '').replace(/,(\d{3})((?:\s+\d+)+)(?=\s*(?:₪|ש"?ח|שקל|מיליון|אלף))/g,
+    (_, tail, rest) => rest.trim().split(/\s+/).reverse().join('') + ',' + tail);
+}
+
 export function parseTender(rawText) {
   const text = normalizeText(rawText || ''); // PDF: טאבים בין רצפי-טקסט → רווח
   const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
@@ -207,20 +214,49 @@ export function parseTender(rawText) {
     : (text.match(/#?\d+\/20\d{2}/) || ['#000/2026'])[0].replace(/^#?/, '#');
 
   // שורת-הכותרת של המכרז: "מכרז ל<נושא> עבור <גוף>" — מקור עדיף לשם ולגוף המפרסם
-  const titleLine = lines.slice(0, 40).map(stripMd).find((l) => /^מכרז\s+(?:פומבי\s+)?ל\s*\S/.test(l) || /^מכרז\s+(?:פומבי\s+)?(?:מס['׳]?\s*\S+\s+)?ל(?:מתן|ביצוע|אספקת|הקמת|רכישת)/.test(l));
+  const titleIdx = lines.slice(0, 40).findIndex((l0) => { const l = stripMd(l0); return /^מכרז\s+(?:פומבי\s+)?ל\s*\S/.test(l) || /^מכרז\s+(?:פומבי\s+)?(?:מס['׳]?\s*\S+\s+)?ל(?:מתן|ביצוע|אספקת|הקמת|רכישת)/.test(l); });
+  // כותרת שנשברה לכמה שורות ("מכרז פומבי מס' 02/26 למתן" / "שירותי ייעוץ..." / "חברת דנה הנדסה בע"מ") —
+  // מצרפים שורות המשך עד שורת מפרסם/תאריך/עמוד. עד 17/12/2026 השם יצא "מתן".
+  let titleLine = titleIdx >= 0 ? stripMd(lines[titleIdx]) : null;
+  if (titleLine) {
+    for (let i = titleIdx + 1; i < Math.min(lines.length, titleIdx + 4); i++) {
+      const l = stripMd(lines[i]);
+      if (/עבור\s|בע"?מ\s*$/.test(titleLine) || /^--|^\d|בע"?מ|^חברת|^עיריית|^מועצה|^משרד|^רשות|(?:ינואר|פברואר|מרץ|אפריל|מאי|יוני|יולי|אוגוסט|ספטמבר|אוקטובר|נובמבר|דצמבר)\s+\d{4}|^\(|^מסמך|^תוכן/.test(l)) break;
+      titleLine += ' ' + l;
+    }
+  }
+  const flatHead = text.slice(0, 6000).replace(/\s+/g, ' ');
+  // מכרז ממשלתי (מינהל הרכש): "תחת הכותרת – מכרז 10/2026 – ל אספקת שירותי ... עבור משרד התקשורת"
+  const govM = flatHead.match(/תחת הכותרת\s*[-–]\s*מכרז\s*\d+\/\d+\s*[-–]\s*(?:ל\s*)?(.{5,140}?)\s*(?=--|\d+\s*\.\s*הקדמה|הקדמה|$)/);
+  const govTitle = govM ? govM[1].trim() : null;
+  // מכרז עירוני: "עיריית נהרייה מכריזה בזאת על קבלת הצעות ל..." ובשורה הבאה הנושא
+  const muniIdx = lines.slice(0, 15).findIndex((l) => /(?:עיריית|עירית|מועצה\s+(?:אזורית|מקומית))\s+\S+.{0,10}מכריז/.test(l));
+  // "עיריית כפר סבא — אספקה, התקנה ותחזוקה של..." — מפרסם ונושא באותה שורה
+  const muniDash = lines.slice(0, 5).map(stripMd).map((l) => l.match(/^((?:עיריית|עירית|מועצה\s+(?:אזורית|מקומית))\s+[^—–]{2,25}?)\s+[—–]\s+(.{5,})$/)).find(Boolean);
+  const muniIssuer = muniDash ? muniDash[1] : muniIdx >= 0 ? (lines[muniIdx].match(/((?:עיריית|עירית|מועצה\s+(?:אזורית|מקומית))\s+[^\s,]+)/) || [])[1] : null;
+  const muniTitle = muniDash ? muniDash[2] : muniIdx >= 0 && lines[muniIdx + 1] && !/^הוראות|^\d/.test(lines[muniIdx + 1]) ? stripMd(lines[muniIdx + 1]) : null;
+  // "משרד התקשורת ("המזמין" או "המשרד"), מפרסם בזאת" / "רשות המסים בישראל ("המזמינה"), מפרסמת בזאת"
+  const publishM = flatHead.match(/(?:^|[.\d]\s)((?:[^.()"]|(?<=\p{L})"(?=\p{L})){3,45}?)\s*["״(]+\s*(?:ה)?מ\s?ז\s?מ\s?י\s?נ?\s?ה?\s*["״]?[^)]{0,30}\)\s*["״]?\s*,?\s*מפרס\s*מ?ת?/u); // "המזמי נה" — ה-PDF מפצל מילים
+
   // גוף מפרסם: "עבור חברת X" / "X בע"מ מזמינה" קודמים ל"משרד/רשות" שעלולים להופיע רק ברקע
   // (מכרז של נתיבי איילון מזכיר את משרד התחבורה — המפרסם הוא החברה, לא המשרד).
-  let issuer = (titleLine && (titleLine.match(/(?:עבור|מטעם)\s+([^,(]{2,40}?)\s*$/) || [])[1])
+  let issuer = muniIssuer
+    || (publishM && publishM[1].replace(/^.*(?:הקדמה|עמודים)\s+/, '').replace(/^\s*\d+(?:\.\d+)*\s*\.?\s*/, '').trim())
+    || (govTitle && (govTitle.match(/עבור\s+(.{2,40})$/) || [])[1])
+    || (titleLine && (titleLine.match(/(?:עבור|מטעם)\s+([^,(]{2,40}?)\s*$/) || [])[1])
     || (text.match(/(?:^|\n)\s*(?:חברת\s+)?([^\n"(]{2,30}?\s+בע"?מ)\s*(?:\(להלן[^)]*\)\s*)?מזמינה/) || [])[1]
+    || (lines.slice(0, 8).map(stripMd).find((l) => /^(?:חברת\s+)?[^\s].{1,30}\s+בע"?מ$/.test(l)))
     || (text.match(/(משרד|עיריית|עירית|רשות|המוסד|פיקוד|מועצה)[^\n.,|]{0,25}/) || [])[0];
-  issuer = issuer ? stripMd(issuer).replace(/^חברת\s+/, '').trim() : 'גורם מפרסם';
+  issuer = issuer ? stripMd(issuer).replace(/^חברת\s+/, '').replace(/\s+/g, ' ').trim() : 'גורם מפרסם';
 
-  // שם: שורת-הכותרת ("מכרז ל...") אם יש; אחרת השורה המשמעותית הראשונה (בלי "מסמך א'" וכו')
-  const nameLine = titleLine || lines.map(stripMd).find((l) => l.length >= 6 && !l.startsWith('|') && !/^מסמך\s+\S{1,3}$/.test(l)) || 'מכרז חדש';
+  // שם: כותרת מינהל הרכש → כותרת עירונית → שורת-הכותרת ("מכרז ל...") → השורה המשמעותית הראשונה
+  const nameLine = (govTitle && govTitle.replace(/\s*עבור\s+.{2,40}$/, ''))
+    || muniTitle || titleLine
+    || lines.map(stripMd).find((l) => l.length >= 6 && !l.startsWith('|') && !/^מסמך\s+\S{1,3}$/.test(l) && !/^\d+$/.test(l) && !/^מדינת ישראל/.test(l)) || 'מכרז חדש';
   const name = nameLine
     .replace(/^מכרז\s*(פומבי\s*)?(מס['׳]?\s*)?/, '')
     .replace(/#?\d+\/\d{2,4}\s*(ל|—|-)?\s*/, '')
-    .replace(/^ל\s*(?=\S)/, '').trim() || nameLine;
+    .replace(/^ל\s*(?=\S)/, '').replace(/\s+/g, ' ').trim() || nameLine;
 
   // מכרז מובנה עם פרק "תנאי הסף" ממוספר → קוראים את הפרק לפי סעיפים (דרישה = סעיף שלם).
   // זה מחליף את איסוף השורות לפי מילות-רמז, שתפס רקע/הוראות הגשה/שברי משפטים ופספס את התנאים.
@@ -247,11 +283,18 @@ export function parseTender(rawText) {
 
   // סיכום מובנה (B11): שדות שמכרז ציבורי כמעט תמיד כולל
   const money = /([\d,]+)\s*(מיליון|אלף)?\s*(₪|ש"?ח|שקל)/;
-  const guar = text.match(new RegExp('ערבות[^\\n]{0,45}?' + money.source));
+  // ערבות ההצעה (מכרז/בנקאית/הצעה) קודמת לערבות ביצוע. הסכום יכול להיות בשורה הבאה
+  // ("...לטובת העירייה בסכום של\n40,000.00 ₪", נהריה) ובסדר הפוך מה-PDF (",000 0 2 ₪" = 20,000, דנה).
+  const flatAll = text.replace(/\s+/g, ' ');
+  const AMT = '((?:,\\d{3}(?:\\s+\\d+)+|\\d[\\d,]*(?:\\.\\d+)?)\\s*(?:מיליון|אלף)?\\s*(?:₪|ש"?ח|שקל))';
+  const guarM = flatAll.match(new RegExp('ערבות\\s*(מכרז|בנקאית|הצעה|הגשה|השתתפות|להבטחת)(?![^.]{0,25}ביצוע)[^.]{0,160}?' + AMT))
+    || flatAll.match(new RegExp('ערבות()(?![^.]{0,25}ביצוע)[^.]{0,60}?' + AMT));
+  // תצוגה: סוג + סכום ("ערבות בנקאית 40,000 ₪"), לא כל המשפט שביניהם
+  const guar = guarM ? [`ערבות${guarM[1] ? ' ' + guarM[1] : ''} ${fixRtlAmount(guarM[2]).replace(/\.00(?=\s)/, '')}`] : null;
   // מחזור נדרש — רק מתוך תנאי הסף אם זוהה פרק (אחרת "מחזור 100 מיליון" מהגדרה בעמ' 55 נקרא כתנאי)
   const thresholdText = section.found ? section.requirements.map((r) => r.text).join('\n') : text;
   const turn = thresholdText.match(new RegExp('מחזור[^\\n]{0,45}?' + money.source));
-  const classM = text.match(/סיווג קבלני\s*[א-ת]?-?\d?/);
+  const classM = text.match(CLASSIFICATION);
   const durM = text.match(/(\d+)\s*(חודשים|חודש|שנים|שנה)/);
   // מועד אחרון לשאלות הבהרה — קודם, ומוסר מהטקסט כדי ש"מועד אחרון להגשת שאלות" לא ייקרא כמועד ההגשה
   const DATE = '(\\d{1,2}[./]\\d{1,2}[./]\\d{2,4})';
