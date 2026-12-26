@@ -81,3 +81,16 @@ test('בלי פרק תנאי-סף מזוהה — הטקסט כולו (התנהג
   assert.equal(thresholdScope(plain), plain);
   assert.equal(normalizeText('א\tב  ג'), 'א ב ג');
 });
+
+test('DOCX: כותרות פרק מודגשות או בסגנון כותרת לא מסתירות את פרק תנאי הסף', () => {
+  const md = [
+    '**1. כללי**', '1.1 רקע כללי על המכרז.',
+    '**2. תנאי הסף**', '**2.1 תנאי סף מנהליים**', '2.1.1 המציע הוא תאגיד הרשום כדין בישראל.',
+    '# 2.2 תנאי סף פיננסיים', '2.2.1 למציע מחזור הכנסות שנתי ממוצע של 40 מיליון ₪ לפחות.',
+    '**3. אמות מידה**', '3.1 איכות 60% ומחיר 40%.',
+  ].join('\n\n');
+  const s = extractThresholdSection(md);
+  assert.equal(s.found, true);
+  assert.deepEqual(s.requirements.map((r) => r.clause), ['2.1.1', '2.2.1']);
+  assert.equal(s.requirements[1].category, 'פיננסי');
+});

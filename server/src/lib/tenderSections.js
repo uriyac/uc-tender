@@ -9,6 +9,7 @@
 export const normalizeText = (s) => String(s || '').replace(/\t/g, ' ').replace(/[  ]{2,}/g, ' ');
 
 const CLAUSE = /^\s*(\d{1,2}(?:\s*\.\s*\d{1,2}){0,4})\s*\.?\s+(\S.*)$/;
+const bareMd = (l) => l.replace(/^\s*(?:#{1,6}\s+|\*\*|__)+/, '').replace(/\s*(?:\*\*|__)\s*$/, '');
 const PAGE_MARK = /^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/;
 const THRESHOLD_HEAD = /תנאי(?:ם)?\s*(?:ה)?סף|תנאים\s*מוקדמים|תנאי(?:ם)?\s*(?:ה)?השתתפות|תנאים\s*להשתתפות/;
 const NOT_REQ_GROUP = /הגדרות|הבהרות|כללי(?:ות)?\s*:?\s*$/;
@@ -23,7 +24,9 @@ export function clauses(raw) {
   const out = [];
   let pos = 0, cur = null;
   for (const line of text.split('\n')) {
-    const m = line.match(CLAUSE);
+    // DOCX → markdown: כותרת פרק מודגשת/כותרת Word ("**2. תנאי הסף**", "# 2. תנאי הסף") — מסירים את הסימון
+    // רק לצורך הזיהוי; ה-offset נשאר מחושב על השורה המקורית.
+    const m = bareMd(line).match(CLAUSE);
     if (m && !PAGE_MARK.test(line)) {
       const num = numOf(m[1]);
       // "3 . <משפט ארוך>" בתוך רשימה = פריט רשימה, לא כותרת פרק → המשך הסעיף הנוכחי
