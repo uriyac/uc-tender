@@ -154,9 +154,11 @@ export async function parseTender(rawText) {
 export async function checkThresholds(rawText, company = {}) {
   const out = await extract({
     system: 'אתה מחלץ תנאי-סף כמותיים ממכרז ציבורי. חלץ אך ורק מה שמופיע בטקסט. החזר JSON בלבד.',
-    instruction: 'חלץ תנאי-סף: שנות ניסיון נדרשות (מספר או null), האם נדרש ניסיון עם גופים ציבוריים ' +
+    instruction: 'חלץ תנאי-סף: שנות ניסיון נדרשות מהמציע עצמו — ותק החברה (מספר או null; דרישת שנים ממנהל פרויקט, ' +
+      'מפקח, איש מפתח או עובד אינה ותק המציע — אל תחזיר אותה כאן), האם נדרש ניסיון עם גופים ציבוריים ' +
       '(true/false), מספר עובדים מוסמכים נדרש (מספר או null), האם נדרש מחזור כספי מינימלי (true/false), ' +
       'סכום המחזור המינימלי בשקלים כמספר (או null אם הסכום אינו מצוין במפורש — אל תנחש), ' +
+      'האם המחזור הנדרש הוא מתחום פעילות מסוים בלבד ולא המחזור הכולל (true/false), ' +
       'סיווג קבלני נדרש (הטקסט המדויק, למשל "ג-3", או null).',
     dataLabel: 'מסמך המכרז',
     data: rawText,
@@ -169,9 +171,10 @@ export async function checkThresholds(rawText, company = {}) {
         certified_staff_required: { type: ['integer', 'null'] },
         turnover_required: { type: 'boolean' },
         turnover_amount_ils: { type: ['number', 'null'] },
+        turnover_segment_only: { type: 'boolean' },
         classification_required: { type: ['string', 'null'] },
       },
-      required: ['years_required', 'public_sector_required', 'certified_staff_required', 'turnover_required', 'turnover_amount_ils', 'classification_required'],
+      required: ['years_required', 'public_sector_required', 'certified_staff_required', 'turnover_required', 'turnover_amount_ils', 'turnover_segment_only', 'classification_required'],
     },
   });
   // ההשוואה דטרמיניסטית בקוד, כמו ב-stub. evidence='declared' — הנתון מפרופיל (הצהרה).
@@ -196,12 +199,15 @@ export async function checkThresholds(rawText, company = {}) {
   if (out.turnover_required) {
     const req = out.turnover_amount_ils ?? null, have = parseMoney(company.avg_turnover);
     let status, unknown_side;
+    const segment = !!out.turnover_segment_only;
     if (req == null) { status = 'unknown'; unknown_side = 'tender'; }
+    else if (segment) status = 'unknown';  // מחזור מתחום מסוים — המחזור הכולל בפרופיל אינו ראיה
     else if (have == null) status = 'unknown';
     else status = have >= req ? 'met' : 'gap';
-    checks.push({ label: `מחזור כספי${req != null ? `: ${formatMoney(req)}+` : ''}`,
+    checks.push({ label: `מחזור כספי${segment ? ' מתחום מסוים' : ''}${req != null ? `: ${formatMoney(req)}+` : ''}`,
       required: req != null ? formatMoney(req) : 'סכום לא הוגדר במכרז',
-      have: company.avg_turnover || 'לא הוזן', status, topic: 'turnover', ...D, ...(unknown_side ? { unknown_side } : {}) });
+      have: segment ? `${company.avg_turnover || 'לא הוזן'} (מחזור כולל — יש להציג את המחזור מהתחום הנדרש)` : (company.avg_turnover || 'לא הוזן'),
+      status, topic: 'turnover', ...D, ...(unknown_side ? { unknown_side } : {}), ...(segment ? { segment: true } : {}) });
   }
   if (out.classification_required) {
     const have = company.classification;
@@ -216,7 +222,7 @@ export async function checkRedFlags(rawText) {
   const out = await extract({
     system: 'אתה מזהה "דגלים אדומים" במכרז — מלכודות שעלולות לפסול הצעה או לחשוף לסיכון: ' +
       'תנאי פסילה (למשל הנחה מעל שיעור), סעיפי קנס/פיצוי מוסכם, מפגש/סיור חובה, ' +
-      'דרישות ערבות/ביטוח, תנאים מגבילי-תחרות. רק מה שמופיע בטקסט — אל תמציא. ' +
+      'דרישות ערבות/ביטוח, אחריות בלתי מוגבלת בסכום, תנאים מגבילי-תחרות. רק מה שמופיע בטקסט — אל תמציא. ' +
       'לכל דגל: severity (דירוג קריטיות), detail (מה הסיכון), action (המלצת פעולה קונקרטית למגיש). החזר JSON בלבד.',
     dataLabel: 'מסמך המכרז',
     data: rawText,

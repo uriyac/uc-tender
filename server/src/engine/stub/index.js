@@ -2,7 +2,7 @@
 // כל פונקציה מחזירה נתונים אמיתיים-בצורתם. בשלבים 1-3 ההיוריסטיקות כאן יתעמקו.
 // ה-Guardrail (אפס-הזיות) נאכף כאן במבנה, כדי ש-Claude יירש אותו בשלב 5.
 
-import { parseMoney, formatMoney, requiredTurnover, compareClassification } from '../../qualification/index.js';
+import { parseMoney, formatMoney, requiredTurnover, compareClassification, PERSON_REQ, SEGMENT_TURNOVER, STAFF_REQ } from '../../qualification/index.js';
 import { normalizeText, extractThresholdSection } from '../../lib/tenderSections.js';
 
 // --- חפיפת מילות-מפתח עם נרמול עברי (בלי מפתח, דטרמיניסטי) ---
@@ -206,7 +206,7 @@ export function parseTender(rawText) {
     : (text.match(/#?\d+\/20\d{2}/) || ['#000/2026'])[0].replace(/^#?/, '#');
 
   // שורת-הכותרת של המכרז: "מכרז ל<נושא> עבור <גוף>" — מקור עדיף לשם ולגוף המפרסם
-  const titleLine = lines.slice(0, 40).map(stripMd).find((l) => /^מכרז\s+(?:פומבי\s+)?ל\s*\S/.test(l) || /^מכרז\s+(?:פומבי\s+)?(?:מס['׳]?\s*\S+\s+)?ל(?:מתן|ביצוע|אספקת|הקמת|רכישת)/.test(l));
+  const titleLine = lines.slice(0, 40).map(stripMd).find((l) => /^מכרז\s+(?:פומבי\s+)?ל\s*\S/.test(l) || /^מכרז\s+(?:פומבי\s+)?(?:מס['׳]?\s*\S+\s+)?ל(?:מתן|ביצוע|אספק[התו]|הקמ[התו]|רכיש[הת]|הפעל[הת]|ניהול|תכנון|פיתוח|הטמע[הת]|שירותי|תחזוק[הת])/.test(l));
   // גוף מפרסם: "עבור חברת X" / "X בע"מ מזמינה" קודמים ל"משרד/רשות" שעלולים להופיע רק ברקע
   // (מכרז של נתיבי איילון מזכיר את משרד התחבורה — המפרסם הוא החברה, לא המשרד).
   let issuer = (titleLine && (titleLine.match(/(?:עבור|מטעם)\s+([^,(]{2,40}?)\s*$/) || [])[1])
@@ -306,6 +306,11 @@ export function checkRedFlags(rawText) {
       detail: amt ? `נדרשת ערבות בסך ${amt[0].replace(/\s+/g, ' ').trim()}.` : 'נדרשת ערבות — בדוק סכום ותוקף.',
       action: 'ודא מסגרת בנקאית פנויה לערבות ובדוק את תאריך התוקף הנדרש.' });
   }
+  if (/אחריות[^\n]{0,80}?(?:אינה מוגבלת|בלתי מוגבלת|ללא הגבלה|ללא תקרה|לא תוגבל)/.test(text)) {
+    flags.push({ label: 'אחריות בלתי מוגבלת', severity: 'high',
+      detail: 'אחריות המציע לנזקים אינה מוגבלת בסכום.',
+      action: 'בדוק מול הביטוח אם החשיפה מכוסה; שקול שאלת הבהרה לבקשת תקרת אחריות (למשל עד גובה שכר הטרחה).' });
+  }
   if (/ביטוח[^\n]{0,40}(אחריות מקצועית|צד ג['׳]?|חבות המוצר)/.test(text)) {
     flags.push({ label: 'דרישת ביטוח', severity: 'low',
       detail: 'נדרש ביטוח בהיקף מוגדר (אחריות מקצועית / צד ג׳).',
@@ -325,7 +330,8 @@ export function checkThresholds(rawText, company = {}) {
   const num = (v) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; };
   const D = { evidence: 'declared' };
 
-  const ym = text.match(/(\d+)\s*שנות\s*ניסיון/);
+  // ותק המציע: השורה הראשונה עם "N שנות ניסיון" שאינה דרישה מאדם (מנהל פרויקט / מפקח / איש מפתח)
+  const ym = text.split('\n').filter((l) => !PERSON_REQ.test(l)).map((l) => l.match(/(\d+)\s*שנות\s*ניסיון/)).find(Boolean);
   if (ym) {
     const req = +ym[1], have = num(company.senior_experience_years);
     checks.push({ label: `ניסיון: ${req}+ שנים`, required: `${req} שנים`, have: have != null ? `${have} שנים` : 'לא הוזן',
@@ -336,22 +342,26 @@ export function checkThresholds(rawText, company = {}) {
     checks.push({ label: 'ניסיון עם גופים ציבוריים', required: 'נדרש', have: have || 'לא הוזן',
       status: have === 'כן' ? 'met' : (have === 'לא' ? 'gap' : 'unknown'), topic: 'public', ...D });
   }
-  if (/עובדים מוסמכים|רו"?ח|עו"?ד/.test(text)) {
+  const sm = text.match(STAFF_REQ);
+  if (sm) {
     // מספר נדרש אם מצוין ("5 עובדים מוסמכים"); אחרת — לפחות אחד.
-    const rm = text.match(/(\d+)\s*(?:עובדים מוסמכים|רו"?ח|עו"?ד)/);
+    const rm = text.match(/(\d+)\s*(?:עובדים\s*מוסמכים|רו["״]ח|עו["״]ד)(?![א-ת])/);
     const req = rm ? +rm[1] : 1, have = num(company.certified_staff);
     checks.push({ label: `עובדים מוסמכים (רו״ח/עו״ד)${rm ? `: ${req}+` : ''}`, required: `${req}`, have: have != null ? `${have}` : 'לא הוזן',
       status: have == null ? 'unknown' : (have >= req ? 'met' : 'gap'), topic: 'staff', ...D });
   }
   if (/מחזור\s*(כספי|שנתי)?/.test(text)) {
     const req = requiredTurnover(text), have = parseMoney(company.avg_turnover);
+    const segment = SEGMENT_TURNOVER.test(text);
     let status, unknown_side;
     if (req == null) { status = 'unknown'; unknown_side = 'tender'; } // המכרז לא מגדיר סכום — לא מניחים
+    else if (segment) status = 'unknown';  // נדרש מחזור מתחום מסוים — המחזור הכולל בפרופיל אינו ראיה
     else if (have == null) status = 'unknown';
     else status = have >= req ? 'met' : 'gap';
-    checks.push({ label: `מחזור כספי${req != null ? `: ${formatMoney(req)}+` : ''}`,
+    checks.push({ label: `מחזור כספי${segment ? ' מתחום מסוים' : ''}${req != null ? `: ${formatMoney(req)}+` : ''}`,
       required: req != null ? formatMoney(req) : 'סכום לא הוגדר במכרז',
-      have: company.avg_turnover || 'לא הוזן', status, topic: 'turnover', ...D, ...(unknown_side ? { unknown_side } : {}) });
+      have: segment ? `${company.avg_turnover || 'לא הוזן'} (מחזור כולל — יש להציג את המחזור מהתחום הנדרש)` : (company.avg_turnover || 'לא הוזן'),
+      status, topic: 'turnover', ...D, ...(unknown_side ? { unknown_side } : {}), ...(segment ? { segment: true } : {}) });
   }
   const clsM = text.match(/סיווג קבלני\s*([א-ת])?-?(\d)?/);
   if (clsM) {
